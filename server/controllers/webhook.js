@@ -37,12 +37,16 @@ export const clerkWebhook = async (req, res) => {
 
 
             // ==========================================
-            // CHANGE THIS TO YOUR ADMIN EMAIL
+            // ADMIN EMAILS COME FROM THE ADMIN_EMAILS SETTING
             // ==========================================
-            const role =
-                primaryEmail === "youradmin@gmail.com"
-                    ? "admin"
-                    : "user";
+            const adminEmails = (process.env.ADMIN_EMAILS || "")
+                .split(",")
+                .map((e) => e.trim().toLowerCase())
+                .filter(Boolean);
+
+            const role = adminEmails.includes(primaryEmail.toLowerCase())
+                ? "admin"
+                : "user";
 
 
             await User.findOneAndUpdate(
@@ -135,4 +139,4 @@ export const clerkWebhook = async (req, res) => {
             error: "Webhook error"
         });
     }
-};
+};//server/controllers/webhook.js

@@ -21,7 +21,13 @@ const PORT = process.env.PORT || 8080;
 // MIDDLEWARE
 // ==========================================
 
-app.use(cors());
+// Allowed websites. On your computer there is no CORS_ORIGINS setting, so all are allowed.
+// On Render we will set CORS_ORIGINS to your two Netlify addresses.
+const corsOrigins = process.env.CORS_ORIGINS
+  ? process.env.CORS_ORIGINS.split(",").map((o) => o.trim())
+  : true;
+
+app.use(cors({ origin: corsOrigins }));
 
 // Webhook must get the raw message, so this line MUST stay above express.json()
 app.use("/api/users/webhook/clerk", express.raw({ type: "application/json" }));
