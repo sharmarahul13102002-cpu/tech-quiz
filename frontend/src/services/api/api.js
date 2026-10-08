@@ -30,47 +30,17 @@ export const useApi = () => {
           : {},
       };
 
-      console.log("========== API REQUEST ==========");
-
-      console.log("URL:", `${BASE_URL}${endpoint}`);
-      console.log("METHOD:", method.toUpperCase());
-      console.log("BODY:", body);
-
-      console.log("=================================");
-
       const response = await apiClient(config);
-
-      console.log("========== API RESPONSE ==========");
-      console.log(response.data);
-      console.log("==================================");
 
       return response.data;
     } catch (error) {
-      console.error("========== AXIOS API ERROR ==========");
-
-      console.error("Status:", error.response?.status);
-
+      // Short error note only (no request body, no response data)
       console.error(
-        "Backend Response:",
-        error.response?.data
+        "API error:",
+        method.toUpperCase(),
+        endpoint,
+        error.response?.status || error.message
       );
-
-      console.error(
-        "Error Message:",
-        error.response?.data?.message || error.message
-      );
-
-      console.error(
-        "Endpoint:",
-        endpoint
-      );
-
-      console.error(
-        "Method:",
-        method
-      );
-
-      console.error("====================================");
 
       // Backend ka actual message preserve karo
       const backendMessage =
