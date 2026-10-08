@@ -1417,8 +1417,10 @@ const Sidebar = () => {
       }
     };
 
-    loadQuizzes();
-  }, []);
+    // The server only returns quizzes to signed-in users, so load them
+    // once Clerk reports the user as signed in (and again after login).
+    if (isSignedIn) loadQuizzes();
+  }, [isSignedIn]);
 
   // Persist to localStorage whenever relevant state changes (global progressByTech managed by persist helper)
   useEffect(() => {

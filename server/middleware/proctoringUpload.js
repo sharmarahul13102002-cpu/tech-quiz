@@ -1,58 +1,14 @@
 import multer from "multer";
-import fs from "node:fs";
-import path from "node:path";
 
 
 // ==========================================
-// PROCTORING UPLOAD DIRECTORY
+// STORAGE (IN MEMORY)
 // ==========================================
+// Photos are no longer saved on the server's disk (Render deletes the disk
+// on every restart). The file stays in memory as req.file.buffer and the
+// controller sends it straight to Cloudinary.
 
-const uploadDirectory = path.join(
-  process.cwd(),
-  "uploads",
-  "proctoring"
-);
-
-
-// ==========================================
-// CREATE DIRECTORY IF NOT EXISTS
-// ==========================================
-
-if (!fs.existsSync(uploadDirectory)) {
-  fs.mkdirSync(uploadDirectory, {
-    recursive: true,
-  });
-}
-
-
-// ==========================================
-// STORAGE
-// ==========================================
-
-const storage = multer.diskStorage({
-
-  destination: (req, file, cb) => {
-    cb(null, uploadDirectory);
-  },
-
-  filename: (req, file, cb) => {
-
-    const userId = req.auth?.userId || "user";
-
-    const safeUserId = String(userId)
-      .replace(/[^a-zA-Z0-9_-]/g, "_");
-
-    const extension = path.extname(file.originalname) || ".jpg";
-
-    const filename =
-      `snapshot_${safeUserId}_${Date.now()}_${Math.random()
-        .toString(36)
-        .substring(2, 8)}${extension}`;
-
-    cb(null, filename);
-  },
-
-});
+const storage = multer.memoryStorage();
 
 
 // ==========================================

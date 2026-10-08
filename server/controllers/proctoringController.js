@@ -1,5 +1,26 @@
 import ProctoringSnapshot from "../model/ProctoringSnapshot.js";
 import { getAuth } from "@clerk/express";
+import { v2 as cloudinary } from "cloudinary";
+
+// Sends one in-memory image to Cloudinary and returns the upload result.
+// Settings are read here (not at import time) so the .env / Render
+// variables are always loaded before they are used.
+const uploadToCloudinary = (buffer) =>
+  new Promise((resolve, reject) => {
+    cloudinary.config({
+      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+      api_key: process.env.CLOUDINARY_API_KEY,
+      api_secret: process.env.CLOUDINARY_API_SECRET,
+      secure: true,
+    });
+
+    const stream = cloudinary.uploader.upload_stream(
+      { folder: "tech-quiz/proctoring", resource_type: "image" },
+      (error, result) => (error ? reject(error) : resolve(result))
+    );
+
+    stream.end(buffer);
+  });
 
 export const uploadSnapshot = async (req, res) => {
   try {
@@ -23,7 +44,18 @@ export const uploadSnapshot = async (req, res) => {
     if (!studentName) return res.status(400).json({ message: "Student name is required" });
     if (!grade) return res.status(400).json({ message: "Grade is required" });
 
-    const imageUrl = `/uploads/proctoring/${req.file.filename}`;
+    if (
+      !process.env.CLOUDINARY_CLOUD_NAME ||
+      !process.env.CLOUDINARY_API_KEY ||
+      !process.env.CLOUDINARY_API_SECRET
+    ) {
+      console.error("CLOUDINARY SETTINGS MISSING on the server.");
+      return res.status(500).json({ message: "Image storage is not configured" });
+    }
+
+    // Upload to Cloudinary; the permanent https link is what we store.
+    const uploaded = await uploadToCloudinary(req.file.buffer);
+    const imageUrl = uploaded.secure_url;
 
     const snapshot = await ProctoringSnapshot.create({
       userId,
@@ -34,7 +66,7 @@ export const uploadSnapshot = async (req, res) => {
       capturedAt: capturedAt ? new Date(capturedAt) : new Date(),
       elapsedTime: Number(elapsedTime) || 0,
       imageUrl,
-      storageKey: req.file.filename,
+      storageKey: uploaded.public_id,
       eventType: eventType || "periodic",
       screenViolations: Number(screenViolations) || 0,
       consentAt: consentAt ? new Date(consentAt) : null,
