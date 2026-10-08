@@ -42,6 +42,9 @@ import {
   getOptionButtonStyle,
 } from "../../assets/dummyStyles";
 
+// Server address (used for the proctoring photo upload). Falls back to local server.
+const API_ORIGIN = import.meta.env.VITE_API_URL || "http://localhost:8080";
+
 // Mapping of technology to icons (using lucide-react icons as placeholders; replace with actual tech icons as needed)
 const techIconMap = {
   html: Code,
@@ -210,7 +213,7 @@ const Sidebar = () => {
         formData.append("consentAt", proctoringConsentAtRef.current);
       }
 
-      const response = await fetch("http://localhost:8080/api/proctoring/upload-snapshot", {
+      const response = await fetch(`${API_ORIGIN}/api/proctoring/upload-snapshot`, {
         method: "POST",
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: formData,

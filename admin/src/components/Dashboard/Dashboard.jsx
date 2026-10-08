@@ -21,6 +21,11 @@ import * as XLSX from "xlsx";
 
 const letterForIndex = (i) => ["A", "B", "C", "D"][i] || "";
 
+// Server address for images (proctoring photos). Falls back to local server.
+const API_ORIGIN = import.meta.env.VITE_API_URL || "http://localhost:8080";
+const imageSrc = (url) =>
+  !url ? "" : /^https?:\/\//i.test(url) ? url : `${API_ORIGIN}${url}`;
+
 /* =========================================================
    CSV PARSER
    ========================================================= */
@@ -2600,7 +2605,7 @@ const Dashboard = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
                   {evidenceSnapshots.map((item) => (
                     <div key={item._id} className="overflow-hidden rounded-xl border border-gray-200 bg-gray-50">
-                      <img src={`http://localhost:8080${item.imageUrl}`} alt={item.eventType || "Proctoring evidence"} className="h-52 w-full object-cover bg-black" />
+                      <img src={imageSrc(item.imageUrl)} alt={item.eventType || "Proctoring evidence"} className="h-52 w-full object-cover bg-black" />
                       <div className="p-3">
                         <div className="flex items-center justify-between gap-2">
                           <span className="rounded-full bg-indigo-100 px-2 py-1 text-xs font-bold text-indigo-700">{(item.eventType || "periodic").replaceAll("_", " ")}</span>
