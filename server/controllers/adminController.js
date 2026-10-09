@@ -3,8 +3,13 @@ import Quiz from "../model/Quiz.js";
 // Admin creates quizzes by uploading CSV file or via JSON input
 const LETTERS = ["A", "B", "C", "D"];
 
+// Match class names without caring about capital / small letters,
+// so "Grade 1-2", "grade 1-2" and "GRADE 1-2" are the same class.
+const CASE_INSENSITIVE = { locale: "en", strength: 2 };
+
 // =====================================================
 // CREATE / UPDATE QUIZ
+// A quiz with the same class name is REPLACED (other classes are untouched).
 // =====================================================
 export const uploadQuiz = async (req, res) => {
   try {
@@ -35,9 +40,15 @@ export const uploadQuiz = async (req, res) => {
 
     const cleanGrade = grade.trim();
 
+    // Does a quiz for this class already exist? (used only to tell the admin
+    // whether the quiz was created or replaced)
+    const existing = await Quiz.findOne({ grade: cleanGrade })
+      .collation(CASE_INSENSITIVE)
+      .select("_id");
+
     const quiz = await Quiz.findOneAndUpdate(
       {
-        grade: cleanGrade.toLowerCase(),
+        grade: cleanGrade,
       },
       {
         grade: cleanGrade,
@@ -50,12 +61,16 @@ export const uploadQuiz = async (req, res) => {
         new: true,
         upsert: true,
         runValidators: true,
+        collation: CASE_INSENSITIVE,
       }
     );
 
     res.status(200).json({
       success: true,
-      message: "Quiz created successfully",
+      replaced: !!existing,
+      message: existing
+        ? "Quiz replaced successfully"
+        : "Quiz created successfully",
       quiz,
     });
   } catch (error) {

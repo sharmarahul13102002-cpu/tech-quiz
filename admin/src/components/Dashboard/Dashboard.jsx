@@ -13,6 +13,7 @@ import {
   Clock,
   RefreshCw,
   Download,
+  Trash2,
 } from "lucide-react";
 
 import { dashboardStyles } from "../../assets/dummyStyles";
@@ -133,6 +134,13 @@ const Dashboard = () => {
 
   const [latestQuiz, setLatestQuiz] = useState(null);
   const [loadingQuiz, setLoadingQuiz] = useState(false);
+
+  /* ALL CLASS TESTS (list, replace check, delete) */
+  const [allQuizzes, setAllQuizzes] = useState([]);
+  const [showReplaceConfirm, setShowReplaceConfirm] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
 
   const { request } = useApi();
 
@@ -255,12 +263,15 @@ const Dashboard = () => {
 
       if (Array.isArray(data) && data.length > 0) {
         setLatestQuiz(data[0]);
+        setAllQuizzes(data);
       } else {
         setLatestQuiz(null);
+        setAllQuizzes([]);
       }
     } catch (err) {
       console.log("QUIZ LOAD ERROR:", err);
       setLatestQuiz(null);
+      setAllQuizzes([]);
     } finally {
       setLoadingQuiz(false);
     }
@@ -1012,6 +1023,13 @@ const Dashboard = () => {
      CREATE QUIZ
      ========================================================= */
 
+  // The test for this class already exists? Then ask before replacing it.
+  const existingQuizForGrade = allQuizzes.find(
+    (q) =>
+      String(q.grade || "").trim().toLowerCase() ===
+      grade.trim().toLowerCase()
+  );
+
   const handleSubmit = async () => {
     if (!validateForm()) {
       setToast({
@@ -1023,7 +1041,20 @@ const Dashboard = () => {
       return;
     }
 
+    if (existingQuizForGrade) {
+      setShowReplaceConfirm(true);
+      return;
+    }
+
+    await performUpload();
+  };
+
+  const performUpload = async () => {
+    setShowReplaceConfirm(false);
+
     try {
+      setIsUploading(true);
+
       const payload = {
         grade: grade.trim(),
         timeLimit: parseInt(timeLimit, 10),
@@ -1031,20 +1062,10 @@ const Dashboard = () => {
         totalQuestions: questions.length,
       };
 
-      console.log(
-        "QUIZ UPLOAD PAYLOAD:",
-        payload
-      );
-
       const response = await request(
         "/admin/upload-quiz",
         "POST",
         payload
-      );
-
-      console.log(
-        "QUIZ UPLOAD RESPONSE:",
-        response
       );
 
       await loadLatestQuiz();
@@ -1052,7 +1073,9 @@ const Dashboard = () => {
       setToast({
         show: true,
         type: "success",
-        message: `Quiz "${grade}" created successfully`,
+        message: `Quiz "${grade.trim()}" ${
+          response?.replaced ? "replaced" : "created"
+        } successfully`,
       });
 
       resetForm();
@@ -1065,6 +1088,45 @@ const Dashboard = () => {
         message:
           err.message || "Quiz upload failed",
       });
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  /* =========================================================
+     DELETE A CLASS TEST
+     (student results are NOT deleted)
+     ========================================================= */
+
+  const confirmDeleteQuiz = async () => {
+    if (!deleteTarget?._id) return;
+
+    try {
+      setIsDeleting(true);
+
+      await request(
+        `/admin/quiz/${deleteTarget._id}`,
+        "DELETE"
+      );
+
+      await loadLatestQuiz();
+
+      setToast({
+        show: true,
+        type: "success",
+        message: `"${deleteTarget.grade}" deleted`,
+      });
+    } catch (err) {
+      console.log("DELETE QUIZ ERROR:", err);
+
+      setToast({
+        show: true,
+        type: "error",
+        message: err.message || "Could not delete the test",
+      });
+    } finally {
+      setIsDeleting(false);
+      setDeleteTarget(null);
     }
   };
 
@@ -1607,7 +1669,7 @@ const Dashboard = () => {
                 <div>
                   <button
                     onClick={handleSubmit}
-                    disabled={!isFormValid}
+                    disabled={!isFormValid || isUploading}
                     className={`${dashboardStyles.submitBase} ${
                       isFormValid
                         ? dashboardStyles.submitValid
@@ -1620,7 +1682,11 @@ const Dashboard = () => {
                           dashboardStyles.submitInner
                         }
                       >
-                        Create Quiz
+                        {isUploading
+                          ? "Saving..."
+                          : existingQuizForGrade
+                          ? "Replace Quiz"
+                          : "Create Quiz"}
 
                         <ChevronRight
                           className={
@@ -1931,6 +1997,59 @@ const Dashboard = () => {
                 </div>
               </div>
             )}
+
+            {/* CLASS TESTS */}
+
+            <div className="mt-6 bg-white rounded-2xl shadow-xl overflow-hidden">
+              <div className="p-5 border-b border-gray-200">
+                <h2 className="text-xl font-bold text-gray-800">
+                  Class Tests
+                </h2>
+
+                <p className="text-sm text-gray-500 mt-1">
+                  Tests students can see. Uploading a test with the same
+                  class name replaces it.
+                </p>
+              </div>
+
+              {allQuizzes.length === 0 ? (
+                <div className="p-8 text-center text-sm text-gray-400">
+                  {loadingQuiz ? "Loading tests..." : "No tests created yet."}
+                </div>
+              ) : (
+                <ul className="divide-y divide-gray-100">
+                  {allQuizzes.map((quiz) => (
+                    <li
+                      key={quiz._id}
+                      className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-5 py-4"
+                    >
+                      <div>
+                        <p className="font-semibold text-gray-800">
+                          {quiz.grade}
+                        </p>
+
+                        <p className="text-xs text-gray-500 mt-1">
+                          {Array.isArray(quiz.questions)
+                            ? quiz.questions.length
+                            : quiz.totalQuestions || 0}{" "}
+                          questions • {quiz.timeLimit} min • Updated{" "}
+                          {formatDate(quiz.updatedAt || quiz.createdAt)}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(quiz)}
+                        className="inline-flex items-center justify-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-100"
+                      >
+                        <Trash2 size={15} />
+                        Delete
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
 
             {/* STUDENT RESULTS */}
 
@@ -2583,6 +2702,82 @@ const Dashboard = () => {
           </div>
         </div>
       </div>
+
+      {/* REPLACE TEST CONFIRM */}
+      {showReplaceConfirm && (
+        <div className="fixed inset-0 z-[10060] flex items-center justify-center p-4">
+          <div
+            className="absolute inset-0 bg-black/60"
+            onClick={() => setShowReplaceConfirm(false)}
+          />
+          <div className="relative w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-bold text-gray-800">
+              Replace "{grade.trim()}"?
+            </h3>
+            <p className="mt-2 text-sm leading-6 text-gray-600">
+              A test for this class already exists. The old questions will be
+              replaced by the {questions.length} new questions. Other classes
+              are not changed, and past student results are kept.
+            </p>
+            <p className="mt-2 text-xs text-amber-600">
+              Tip: avoid replacing a test while students are taking it.
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setShowReplaceConfirm(false)}
+                className="rounded-lg border border-gray-200 px-4 py-2 text-sm hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={performUpload}
+                className="rounded-lg bg-purple-600 px-4 py-2 text-sm font-semibold text-white hover:bg-purple-700"
+              >
+                Yes, replace
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE TEST CONFIRM */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[10060] flex items-center justify-center p-4">
+          <div
+            className="absolute inset-0 bg-black/60"
+            onClick={() => !isDeleting && setDeleteTarget(null)}
+          />
+          <div className="relative w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-bold text-gray-800">
+              Delete "{deleteTarget.grade}"?
+            </h3>
+            <p className="mt-2 text-sm leading-6 text-gray-600">
+              Students will no longer see this test. Past student results are
+              kept. This cannot be undone.
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-lg border border-gray-200 px-4 py-2 text-sm hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={confirmDeleteQuiz}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                {isDeleting ? "Deleting..." : "Yes, delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* PROCTORING EVIDENCE MODAL */}
       {showEvidenceModal && (

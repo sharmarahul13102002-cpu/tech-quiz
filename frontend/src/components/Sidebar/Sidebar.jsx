@@ -30,8 +30,14 @@ import {
   HelpCircle,
   PlayCircle,
   Brain,
+  FileText,
+  Flag,
 } from "lucide-react";
 import { useApi } from "../../services/api/api.js";
+import DetailsScreen from "../DetailsScreen/DetailsScreen";
+import InstructionsScreen from "../InstructionsScreen/InstructionsScreen";
+import WelcomeHero from "../WelcomeHero/WelcomeHero";
+import PostLoginLoader from "../WelcomeHero/PostLoginLoader";
 import { useUser, useClerk, useAuth } from "@clerk/react";
 import {
   sidebarStyles,
@@ -68,6 +74,52 @@ const levelColorMap = {
   intermediate: "bg-gradient-to-r from-blue-50 to-indigo-50 border-blue-200",
   advanced: "bg-gradient-to-r from-amber-50 to-orange-50 border-amber-200",
 };
+// ------------------------------------------------------------------
+// FULL SCREEN HELPERS (work in Chrome, Edge, Firefox, Safari / iPad)
+// iPhone Safari does not support full screen for web pages; there the
+// test continues without the full screen rule.
+// ------------------------------------------------------------------
+// The 3rd screen violation (tab switch or leaving full screen) ends the test.
+// Violations 1 and 2 only show a warning.
+const MAX_SCREEN_VIOLATIONS = 3;
+
+// TESTING MODE: while this is true, a student can take the same test again and
+// again (the "already submitted" result is not restored).
+// BEFORE GOING LIVE: change this to false.
+const ALLOW_RETAKE_FOR_TESTING = true;
+
+const isFullscreenSupported = () =>
+  typeof document !== "undefined" &&
+  !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+
+const getFullscreenElement = () =>
+  typeof document === "undefined"
+    ? null
+    : document.fullscreenElement || document.webkitFullscreenElement || null;
+
+const enterFullscreen = async () => {
+  try {
+    const el = document.documentElement;
+    if (el.requestFullscreen) await el.requestFullscreen();
+    else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+    else return false;
+    return !!getFullscreenElement();
+  } catch (error) {
+    console.error("FULLSCREEN ERROR:", error);
+    return false;
+  }
+};
+
+const exitFullscreen = async () => {
+  try {
+    if (!getFullscreenElement()) return;
+    if (document.exitFullscreen) await document.exitFullscreen();
+    else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+  } catch (error) {
+    console.error("EXIT FULLSCREEN ERROR:", error);
+  }
+};
+
 const Sidebar = () => {
   // Auth & User
   const { request } = useApi();
@@ -87,22 +139,10 @@ const Sidebar = () => {
     phone: "",
   });
 
+  // Details are never copied from the sign-in account.
+  // Every student types their own name, email and mobile number.
   useEffect(() => {
-    if (user) {
-      setStudentInfo({
-        name:
-          user?.fullName ||
-          [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() ||
-          "",
-        email:
-          user?.primaryEmailAddress?.emailAddress ||
-          user?.emailAddresses?.[0]?.emailAddress ||
-          "",
-        phone: "",
-      });
-    } else {
-      setStudentInfo({ name: "", email: "", phone: "" });
-    }
+    setStudentInfo({ name: "", email: "", phone: "" });
   }, [user?.id]);
 
   const getStudentDetails = () => ({
@@ -110,6 +150,21 @@ const Sidebar = () => {
     email: String(studentInfo.email || "").trim(),
     phone: String(studentInfo.phone || "").trim(),
   });
+
+  // Entry form (first screen): name, email, mobile and class group.
+  const [entryForm, setEntryForm] = useState({
+    name: "",
+    email: "",
+    phone: "",
+    group: "",
+  });
+  const [entryErrors, setEntryErrors] = useState({});
+
+  // Start with an empty form for every sign-in (no auto-fill).
+  useEffect(() => {
+    setEntryForm({ name: "", email: "", phone: "", group: "" });
+    setEntryErrors({});
+  }, [user?.id]);
 
   // Camera + anti-navigation monitoring
   // IMPORTANT: these refs/state must be declared BEFORE any camera function uses them.
@@ -119,6 +174,17 @@ const Sidebar = () => {
   const [cameraStream, setCameraStream] = useState(null);
   const [screenViolationCount, setScreenViolationCount] = useState(0);
   const [showNavigationWarning, setShowNavigationWarning] = useState(false);
+
+  // Full screen rule: when the student leaves full screen during the test,
+  // this blocking screen hides the questions until they return.
+  const [showFullscreenPrompt, setShowFullscreenPrompt] = useState(false);
+  const lastScreenViolationAtRef = useRef(0);
+  // Short quiet time right after the test opens, so nothing is counted while
+  // the screen is still settling into full screen.
+  const testGraceUntilRef = useRef(0);
+  // Always points to the newest confirmSubmit so automatic submission sends the
+  // student's latest answers (not the answers from when the test started).
+  const confirmSubmitRef = useRef(null);
 
   // Proctoring: periodic evidence + event-based evidence.
   // Images are uploaded only as individual snapshots; raw camera/audio is never uploaded.
@@ -148,6 +214,9 @@ const Sidebar = () => {
   const [proctoringStatus, setProctoringStatus] = useState("Ready");
   const [cameraError, setCameraError] = useState("");
   const [isStartingTest, setIsStartingTest] = useState(false);
+  // Screen 3 -> test: banner-only loading screen (4 seconds) after "Ready to Start".
+  const [showStartLoading, setShowStartLoading] = useState(false);
+  const [consentError, setConsentError] = useState("");
 
   const getProctoringSessionId = () => {
     if (!proctoringSessionIdRef.current) {
@@ -577,6 +646,9 @@ const Sidebar = () => {
 
   // handle book button
   const handleHomeClick = () => {
+    // A running test cannot be abandoned by clicking the logo.
+    if (isQuizStarted && !isSubmitted) return;
+
     stopCamera();
     screenViolationCountRef.current = 0;
     setScreenViolationCount(0);
@@ -649,13 +721,11 @@ const Sidebar = () => {
   );
 
   // Selected tech & level
-  const [selectedTech, setSelectedTech] = useState(
-    savedState?.currentTech || null,
-  );
+  // New flow: every visit starts at the entry form (details + class group),
+  // so nothing is restored from an earlier visit here.
+  const [selectedTech, setSelectedTech] = useState(null);
 
-  const [selectedLevel, setSelectedLevel] = useState(
-    savedState?.currentLevel || null,
-  );
+  const [selectedLevel, setSelectedLevel] = useState(null);
 
   const selectedTechObj = React.useMemo(() => {
     return technologies.find((t) => t.id === selectedTech) || {};
@@ -777,10 +847,7 @@ const Sidebar = () => {
     );
   };
 
-  const initialProgress = getInitialProgressForTechLevel(
-    savedState?.currentTech,
-    savedState?.currentLevel,
-  );
+  const initialProgress = getInitialProgressForTechLevel(null, null);
 
   // Individual question timing
   const questionTimesRef = useRef(initialProgress.questionTimes || {});
@@ -792,6 +859,10 @@ const Sidebar = () => {
   const [userAnswers, setUserAnswers] = useState(
     initialProgress.userAnswers || {},
   );
+  // Question palette: remembers which questions the student has opened
+  const [visitedQuestions, setVisitedQuestions] = useState(new Set());
+  // Questions the student marked "for review" (purple in the palette)
+  const [markedForReview, setMarkedForReview] = useState(new Set());
   const [showResults, setShowResults] = useState(
     initialProgress.showResults || false,
   );
@@ -1236,16 +1307,8 @@ const Sidebar = () => {
     setProctoringConsent(false);
 
     setStudentInfo((prev) => ({
-      name:
-        prev.name ||
-        user?.fullName ||
-        [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() ||
-        "",
-      email:
-        prev.email ||
-        user?.primaryEmailAddress?.emailAddress ||
-        user?.emailAddresses?.[0]?.emailAddress ||
-        "",
+      name: prev.name || "",
+      email: prev.email || "",
       phone: prev.phone || "",
     }));
 
@@ -1273,14 +1336,124 @@ const Sidebar = () => {
     proctoringConsentAtRef.current = new Date().toISOString();
 
     try {
+      // Full screen must be requested directly from the click (before any
+      // waiting), otherwise the browser refuses it.
+      if (isFullscreenSupported()) {
+        const fullscreenStarted = await enterFullscreen();
+        if (!fullscreenStarted) {
+          setCameraError(
+            "Full screen is required for this test. Please allow full screen and click Start Quiz again."
+          );
+          setProctoringStatus("Full screen required");
+          return;
+        }
+      }
+
       const cameraStarted = await startCamera();
-      if (!cameraStarted) return;
+      if (!cameraStarted) {
+        exitFullscreen();
+        return;
+      }
 
       setShowStudentDetailsModal(false);
       await startQuizNow();
     } finally {
       setIsStartingTest(false);
     }
+  };
+
+  // Screen 3 "Ready to Start" button.
+  // Needs consent -> full screen + camera (must happen inside this click) ->
+  // 4 second banner loading screen -> test opens and the timer starts.
+  const handleReadyToStart = async () => {
+    if (
+      isSubmitted ||
+      autoSubmissionInProgressRef.current ||
+      hasAutoSubmittedRef.current ||
+      isStartingTest
+    ) {
+      return;
+    }
+
+    if (!isSignedIn) {
+      setShowLoginModal(true);
+      return;
+    }
+
+    if (!selectedTech || !selectedLevel) return;
+
+    const student = getStudentDetails();
+    if (!student.name || !student.email || !student.phone) {
+      alert("Please go back and enter your name, email and mobile number.");
+      handleHomeClick();
+      return;
+    }
+
+    if (!proctoringConsent) {
+      setConsentError("Please tick the box to continue.");
+      return;
+    }
+    setConsentError("");
+
+    setIsStartingTest(true);
+    setCameraError("");
+    setProctoringStatus("Starting camera...");
+    proctoringConsentAtRef.current = new Date().toISOString();
+
+    try {
+      if (isFullscreenSupported()) {
+        const fullscreenStarted = await enterFullscreen();
+        if (!fullscreenStarted) {
+          setCameraError(
+            "Full screen is required for this test. Please allow full screen and click Ready to Start again."
+          );
+          setProctoringStatus("Full screen required");
+          return;
+        }
+      }
+
+      const cameraStarted = await startCamera();
+      if (!cameraStarted) {
+        exitFullscreen();
+        return;
+      }
+
+      // Some browsers leave full screen when the camera question appears.
+      // The loading screen must only start while we are in full screen.
+      if (isFullscreenSupported() && !getFullscreenElement()) {
+        const backInFullscreen = await enterFullscreen();
+        if (!backInFullscreen) {
+          setCameraError(
+            "Your camera is ready. Please click Ready to Start once more to continue in full screen."
+          );
+          setProctoringStatus("Camera ready");
+          return;
+        }
+      }
+
+      // Everything is ready: show the banner loading screen.
+      setShowStartLoading(true);
+    } finally {
+      setIsStartingTest(false);
+    }
+  };
+
+  // Called when the 4 second loading screen is finished.
+  const finishStartLoading = async () => {
+    // If full screen was lost while loading, go back to the instructions page
+    // (no warning is counted) instead of opening the test outside full screen.
+    if (isFullscreenSupported() && !getFullscreenElement()) {
+      setShowStartLoading(false);
+      setCameraError(
+        "Please click Ready to Start again. The test must open in full screen."
+      );
+      return;
+    }
+
+    testGraceUntilRef.current = Date.now() + 2500;
+    const started = startQuizNow(); // sets isQuizStarted straight away
+    setShowStartLoading(false);
+    await started;
   };
 
   // Time
@@ -1761,7 +1934,7 @@ const Sidebar = () => {
     }, 120);
   };
 
-  const handleLevelSelect = (levelId) => {
+  const selectLevelFor = (techId, levelId) => {
     // Selecting a level always returns to Ready to Start. Never resume an
     // active quiz automatically from localStorage.
     if (isTimerRunning) {
@@ -1781,10 +1954,13 @@ const Sidebar = () => {
     setIsQuizStarted(false);
     setReviewMode(false);
 
-    const progress = progressByTech?.[selectedTech]?.[levelId];
+    // Testing mode: always start fresh, never restore an old submitted test.
+    const progress = ALLOW_RETAKE_FOR_TESTING
+      ? null
+      : progressByTech?.[techId]?.[levelId];
 
     if (progress) {
-      const questions = getQuestions(selectedTech, levelId);
+      const questions = getQuestions(techId, levelId);
       const firstUnanswered = findFirstUnansweredIndex(
         progress.userAnswers || {},
         questions.length,
@@ -1798,12 +1974,12 @@ const Sidebar = () => {
       setCompletedQuestions(new Set(progress.completedQuestions || []));
       setIsSubmitted(progress.isSubmitted || false);
       setElapsedTime(progress.elapsedTime || 0);
-      setTimeLeft(getTimeLimit(selectedTech, levelId));
+      setTimeLeft(getTimeLimit(techId, levelId));
       setTimerStartedAt(null);
       questionTimesRef.current = progress.questionTimes || {};
       questionStartedAtRef.current = null;
 
-      persistProgressForLevel(selectedTech, levelId, {
+      persistProgressForLevel(techId, levelId, {
         isQuizStarted: false,
         timerStartedAt: null,
       });
@@ -1815,7 +1991,7 @@ const Sidebar = () => {
       setIsSubmitted(false);
       setReviewMode(false);
       setIsQuizStarted(false);
-      setTimeLeft(getTimeLimit(selectedTech, levelId));
+      setTimeLeft(getTimeLimit(techId, levelId));
       setTimerStartedAt(null);
       setElapsedTime(0);
       questionTimesRef.current = {};
@@ -1823,6 +1999,51 @@ const Sidebar = () => {
     }
 
     if (windowWidth < 1024) setIsSidebarOpen(false);
+  };
+
+  const handleLevelSelect = (levelId) => selectLevelFor(selectedTech, levelId);
+
+  // New entry flow: the student picks one of the class groups on the entry
+  // form and goes straight to that group's "Ready to Start" screen.
+  const selectGroupAndContinue = (groupId) => {
+    if (isTimerRunning) {
+      saveTimerState();
+      stopTimer();
+    }
+    setSelectedTech(groupId);
+    selectLevelFor(groupId, "default");
+  };
+
+  const handleEntrySubmit = (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+
+    const name = String(entryForm.name || "").trim();
+    const email = String(entryForm.email || "").trim();
+    const phone = String(entryForm.phone || "").trim();
+    const phoneDigits = phone.replace(/\D/g, "");
+
+    const errors = {};
+    if (name.length < 2) errors.name = "Please enter your full name";
+    if (!/^\S+@\S+\.\S+$/.test(email))
+      errors.email = "Please enter a valid email address";
+    if (phoneDigits.length < 10 || phoneDigits.length > 15)
+      errors.phone = "Please enter a valid mobile number (at least 10 digits)";
+    if (!entryForm.group) errors.group = "Please choose your class group";
+    else if (!technologies.some((t) => t.id === entryForm.group))
+      errors.group =
+        "This test is not available yet. Please try again in a moment or contact your coordinator.";
+
+    setEntryErrors(errors);
+    if (Object.keys(errors).length > 0) return;
+
+    // Sign-in is still required. The typed details stay in the form.
+    if (!isSignedIn) {
+      openSignIn();
+      return;
+    }
+
+    setStudentInfo({ name, email, phone });
+    selectGroupAndContinue(entryForm.group);
   };
 
   const handleShortAnswerChange = (answer) => {
@@ -1872,6 +2093,31 @@ const Sidebar = () => {
       userAnswers: newAnswers,
       completedQuestions: Array.from(newCompleted),
       questionTimes: questionTimesRef.current,
+    });
+  };
+
+  // Question palette: mark the open question as visited; clear when no test is running
+  useEffect(() => {
+    if (!isQuizStarted || isSubmitted) {
+      setVisitedQuestions((prev) => (prev.size === 0 ? prev : new Set()));
+      setMarkedForReview((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    setVisitedQuestions((prev) => {
+      if (prev.has(currentQuestion)) return prev;
+      const next = new Set(prev);
+      next.add(currentQuestion);
+      return next;
+    });
+  }, [isQuizStarted, isSubmitted, currentQuestion]);
+
+  const toggleMarkForReview = () => {
+    if (!isQuizStarted || isSubmitted || reviewMode) return;
+    setMarkedForReview((prev) => {
+      const next = new Set(prev);
+      if (next.has(currentQuestion)) next.delete(currentQuestion);
+      else next.add(currentQuestion);
+      return next;
     });
   };
 
@@ -2157,7 +2403,48 @@ const Sidebar = () => {
     }
   };
 
-  // Anti-navigation: first 3 exits warn, 4th exit auto-submits the test.
+  // Keep the newest confirmSubmit available to the event listeners below.
+  confirmSubmitRef.current = confirmSubmit;
+
+  // Counts one screen violation (tab switch, window switch or leaving full
+  // screen). The first 2 warn, the 3rd automatically submits the test.
+  const registerScreenViolation = (source) => {
+    // Nothing is counted while the test is just opening.
+    if (Date.now() < testGraceUntilRef.current) {
+      return screenViolationCountRef.current;
+    }
+
+    // One real action (for example switching tab while in full screen) can
+    // fire two browser events. Count it only once.
+    const now = Date.now();
+    if (now - lastScreenViolationAtRef.current < 2000) {
+      return screenViolationCountRef.current;
+    }
+    lastScreenViolationAtRef.current = now;
+
+    const nextCount = screenViolationCountRef.current + 1;
+    screenViolationCountRef.current = nextCount;
+    setScreenViolationCount(nextCount);
+
+    // Save the latest progress immediately.
+    saveTimerState();
+
+    if (nextCount >= MAX_SCREEN_VIOLATIONS) {
+      hasAutoSubmittedRef.current = true;
+      autoSubmissionInProgressRef.current = true;
+      setShowNavigationWarning(false);
+      setShowFullscreenPrompt(false);
+      setShowStudentDetailsModal(false);
+      setShowSubmitModal(false);
+      if (confirmSubmitRef.current) confirmSubmitRef.current("screen_navigation");
+    } else if (source === "visibility") {
+      setShowNavigationWarning(true);
+    }
+
+    return nextCount;
+  };
+
+  // Anti-navigation: first 2 exits warn, 3rd exit auto-submits the test.
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (
@@ -2167,23 +2454,7 @@ const Sidebar = () => {
         !reviewMode &&
         !hasAutoSubmittedRef.current
       ) {
-        const nextCount = screenViolationCountRef.current + 1;
-        screenViolationCountRef.current = nextCount;
-        setScreenViolationCount(nextCount);
-
-        // Save the latest progress immediately.
-        saveTimerState();
-
-        if (nextCount <= 3) {
-          setShowNavigationWarning(true);
-        } else if (nextCount >= 4) {
-          hasAutoSubmittedRef.current = true;
-          autoSubmissionInProgressRef.current = true;
-          setShowNavigationWarning(false);
-          setShowStudentDetailsModal(false);
-          setShowSubmitModal(false);
-          confirmSubmit("screen_navigation");
-        }
+        registerScreenViolation("visibility");
       }
     };
 
@@ -2192,6 +2463,53 @@ const Sidebar = () => {
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
+  }, [isQuizStarted, isSubmitted, reviewMode]);
+
+  // Full screen rule: leaving full screen during the test is a violation and
+  // shows a blocking "Return to Full Screen" screen.
+  useEffect(() => {
+    if (!isFullscreenSupported()) return;
+
+    const handleFullscreenChange = () => {
+      // Back in full screen: remove the blocking screen.
+      if (getFullscreenElement()) {
+        setShowFullscreenPrompt(false);
+        return;
+      }
+
+      const testIsActive =
+        isQuizStarted &&
+        !isSubmitted &&
+        !reviewMode &&
+        !hasAutoSubmittedRef.current;
+
+      if (!testIsActive) return;
+
+      setShowNavigationWarning(false);
+      setShowFullscreenPrompt(true);
+      registerScreenViolation("fullscreen");
+    };
+
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+      document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
+    };
+  }, [isQuizStarted, isSubmitted, reviewMode]);
+
+  // Start / end of the test: block if the test is not in full screen, and
+  // leave full screen again once the test is over.
+  useEffect(() => {
+    if (!isFullscreenSupported()) return;
+
+    if (isQuizStarted && !isSubmitted && !reviewMode) {
+      if (!getFullscreenElement()) setShowFullscreenPrompt(true);
+    } else {
+      setShowFullscreenPrompt(false);
+      exitFullscreen();
+    }
   }, [isQuizStarted, isSubmitted, reviewMode]);
 
   // FIXED: Handle Review Mode properly
@@ -2463,6 +2781,139 @@ const Sidebar = () => {
   `;
   // ======================================================
 
+  // Screen 2: before a class group is chosen, show only the details form.
+  if (!selectedTech && !isQuizStarted) {
+    // The three class groups are always shown, even before a test is uploaded.
+    const normalizeGroup = (name) =>
+      String(name || "")
+        .toLowerCase()
+        .replace(/[\u2012-\u2015\u2212]/g, "-")
+        .replace(/grade|class|std|standard/g, "")
+        .replace(/\s*(to)\s*/g, "-")
+        .replace(/\s+/g, "");
+    const groupOptions = [
+      { key: "1-2", name: "Grade 1-2" },
+      { key: "3-4", name: "Grade 3-4" },
+      { key: "5-7", name: "Grade 5-7" },
+    ].map((g) => {
+      const t = technologies.find((x) => normalizeGroup(x.name) === g.key);
+      const lv = t ? getLevelsForTech(t.id)[0] : null;
+      return {
+        id: t ? t.id : g.key,
+        name: g.name,
+        available: !!t,
+        questions: lv ? lv.questions : 0,
+        time: lv ? lv.time : "",
+      };
+    });
+    return (
+      <DetailsScreen
+        entryForm={entryForm}
+        setEntryForm={setEntryForm}
+        entryErrors={entryErrors}
+        setEntryErrors={setEntryErrors}
+        groupOptions={groupOptions}
+        onSubmit={handleEntrySubmit}
+      />
+    );
+  }
+
+  // Banner-only loading screen (4 seconds) before the test opens.
+  if (showStartLoading) {
+    return (
+      <WelcomeHero showText={false}>
+        <PostLoginLoader durationMs={4000} onDone={finishStartLoading} />
+      </WelcomeHero>
+    );
+  }
+
+  // Screen 3: instructions page (before the test starts).
+  if (!isQuizStarted && !reviewMode && !isSubmitted && !showResults && selectedTech && selectedLevel) {
+    const totalQuestions = getQuestions().length;
+    const minutes = Math.round(getTimeLimit(selectedTech, selectedLevel) / 60);
+    const instructionGroups = [
+      {
+        title: "About the test",
+        items: [
+          `This test has ${totalQuestions} questions and a time limit of ${minutes} minutes.`,
+          "The timer starts when your test opens, after the loading screen. It cannot be paused.",
+          "You can move between questions using the Question Palette, or the Previous and Next buttons. You can change an answer any time before you submit.",
+          "Your answers are saved automatically.",
+          "When the time is over, your test is submitted automatically. If you finish early, click Submit.",
+        ],
+      },
+      {
+        title: "Before you begin",
+        items: [
+          "Allow camera permission when your browser asks. Keep your camera on and your face clearly visible during the whole test.",
+          "Only you should be in front of the camera. Photos are taken during the test for monitoring.",
+        ],
+      },
+      {
+        title: "Rules you must follow",
+        danger: true,
+        items: [
+          "The test opens in full screen. Do not exit full screen.",
+          "Do not switch to another tab or window.",
+        ],
+      },
+    ];
+    const groupName =
+      selectedTechObj?.name
+        ? String(selectedTechObj.name).replace(/^\w/, (c) => c.toUpperCase())
+        : "";
+    return (
+      <InstructionsScreen
+        groupName={groupName}
+        questionCount={totalQuestions}
+        timeMinutes={minutes}
+        instructionGroups={instructionGroups}
+        previousAnswered={getProgressForTechLevel(selectedTech, selectedLevel).answered}
+        consent={proctoringConsent}
+        setConsent={(v) => {
+          setProctoringConsent(v);
+          if (v) setConsentError("");
+        }}
+        consentError={consentError}
+        cameraError={cameraError}
+        isStarting={isStartingTest}
+        onStart={handleReadyToStart}
+        onChangeGroup={handleHomeClick}
+      />
+    );
+  }
+
+  // After submit: show ONLY the "Test Submitted Successfully" box (no left panel)
+  if (showResults && !reviewMode) {
+    return (
+      <div className={sidebarStyles.container}>
+        <div className="flex min-h-[70vh] items-center justify-center p-6">
+          <div className="w-full max-w-2xl rounded-3xl border border-green-200 bg-white p-10 text-center shadow-xl">
+            <div className="mx-auto mb-6 flex h-20 w-20 items-center justify-center rounded-full bg-green-100">
+              <CheckCircle size={48} className="text-green-600" />
+            </div>
+            <h2 className="mb-3 text-3xl font-bold text-gray-900">
+              Test Submitted Successfully!
+            </h2>
+            <p className="text-lg text-gray-600">
+              Thank you for completing the test, {getStudentDetails().name || "Student"}.
+              Your responses have been recorded securely. You may now close this window.
+            </p>
+            {ALLOW_RETAKE_FOR_TESTING && (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="mt-6 rounded-lg border border-gray-300 px-5 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50"
+              >
+                Testing mode: take the test again
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={sidebarStyles.container}>
       {/* overlay when sidebar open on small/medium screens */}
@@ -2516,149 +2967,161 @@ const Sidebar = () => {
 
           {/* Sidebar Content */}
           <div className={sidebarStyles.sidebarContent}>
-            <div className={sidebarStyles.techSectionHeader}>
-              <h2 className={sidebarStyles.techTitle}>
-                <span className={sidebarStyles.techTitleAccent}></span>
-                Speed Math Test
-              </h2>
-              <span className={sidebarStyles.techCountBadge}>
-                {technologies.length} Tests
-              </span>
-            </div>
-
-            {technologies.map((tech) => {
-              const Icon = tech.icon;
-
-              return (
-                <div key={tech.id} className="mb-3" data-tech={tech.id}>
-                  <button
-                    onClick={() => handleTechSelect(tech.id)}
-                    className={`${sidebarStyles.techButton} ${selectedTech === tech.id
-                        ? `${tech.color || ""} ${sidebarStyles.techButtonSelected}`
-                        : sidebarStyles.techButtonUnselected
-                      }`}
-                  >
-                    <div className={sidebarStyles.techIconContainer}>
-                      <span
-                        className={`${sidebarStyles.techIcon} ${tech.color || ""}`}
-                      >
-                        {Icon && <Icon size={20} />}
-                      </span>
-                      <span className={sidebarStyles.techName}>
-                        {tech.name}
-                      </span>
-                    </div>
-
-                    {selectedTech === tech.id ? (
-                      <ChevronDown size={18} />
-                    ) : (
-                      <ChevronRight size={18} />
-                    )}
-                  </button>
-
-                  {/* 🔥 ADD THIS LEVEL BLOCK BACK */}
-
-                  {selectedTech === tech.id && (
-                    <div className={sidebarStyles.levelContainer}>
-                      {getLevelsForTech(tech.id).map((level) => {
-                        const progress = getProgressForTechLevel(
-                          tech.id,
-                          level.id,
-                        );
-                        const isCompleted = isTechLevelCompleted(
-                          tech.id,
-                          level.id,
-                        );
-
-                        return (
-                          <button
-                            key={level.id}
-                            onClick={() => handleLevelSelect(level.id)}
-                            className={`${sidebarStyles.levelButton}
-${selectedLevel === level.id
-                                ? levelColorMap[level.id.toLowerCase()] || "bg-white"
-                                : "bg-white"
-                              }
-`}
-                            style={{
-                              color:
-                                colorSchemes[selectedTech?.toUpperCase()] || "",
-                              boxShadow: "0 4px 10px rgba(0,0,0,0.05)",
-                              border: "1px solid rgba(0,0,0,0.08)",
-                            }}
-                          >
-                            {/* ROW 1 */}
-                            <div className="flex items-center justify-between">
-                              <div className="flex items-center gap-3">
-                                <div
-                                  className={`w-9 h-9 rounded-lg shadow-sm flex items-center justify-center
-  ${selectedLevel === level.id
-                                      ? "bg-white text-indigo-600"
-                                      : "bg-gray-100 text-gray-600"
-                                    }`}
-                                >
-                                  {level.icon}
-                                </div>
-
-                                <span className="font-medium text-gray-800">
-                                  Start quiz
-                                </span>
-                              </div>
-
-                              <span className="text-xs px-3 py-1 rounded-full bg-gray-100 text-gray-700 font-medium">
-                                {level.questions} Qs
-                              </span>
-                            </div>
-
-                            {/* ROW 2 (time right aligned) */}
-                            <div className="flex justify-end mt-2">
-                              <span className="text-xs px-3 py-1 rounded-full bg-blue-100 text-blue-600 font-medium flex items-center gap-1">
-                                <Clock size={12} />
-                                {level.time}
-                              </span>
-                            </div>
-
-                            {/* ROW 3 (answered LEFT) */}
-
-                            {/* ROW 3 */}
-                            <div className="flex items-center justify-between mt-2">
-                              {/* LEFT SIDE — answered */}
-                              {progress.answered > 0 ? (
-                                <span className="text-xs px-3 py-1 rounded-full bg-emerald-100 text-emerald-700 font-medium">
-                                  {progress.answered}/{progress.total} answered
-                                </span>
-                              ) : (
-                                <span></span>
-                              )}
-
-                              {/* RIGHT SIDE — optional completed badge */}
-                              {isCompleted && (
-                                <span className="text-xs px-2 py-1 rounded-full bg-indigo-100 text-indigo-600 font-medium">
-                                  Completed
-                                </span>
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {isQuizStarted && !isSubmitted ? (
+              // While a test is running, the list of tests is hidden so the
+              // student cannot open or switch to another test.
+              <div className="mx-2 mt-4 rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-center">
+                <p className="text-sm font-semibold text-indigo-700">
+                  Test in progress
+                </p>
+                <p className="mt-1 text-xs leading-5 text-slate-600">
+                  The list of tests is hidden until you finish this test.
+                </p>
+              </div>
+            ) : (
+              <div className="mx-2 mt-4 rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-center">
+                <p className="text-sm font-semibold text-indigo-700">
+                  Speed Math Test
+                </p>
+                <p className="mt-1 text-xs leading-5 text-slate-600">
+                  Enter your details and choose your class group on the main
+                  screen to begin your test.
+                </p>
+              </div>
+            )}
 
             {/* Sidebar Footer */}
             <div className={sidebarStyles.sidebarFooter}>
-              <div className="flex flex-col space-y-3">
-                <div className={sidebarStyles.footerTextContainer}>
-                  <p className={sidebarStyles.footerText1}>
-                    Master your skills one quiz at a time
-                  </p>
-                  <p className={sidebarStyles.footerText2}>
-                    Keep Learning, Keep Growing!
-                  </p>
-                </div>
-              </div>
+              {isQuizStarted && !isSubmitted ? (
+                (() => {
+                  const paletteQuestions = getQuestions();
+                  const isAnsweredAt = (i) =>
+                    userAnswers[i] !== undefined &&
+                    userAnswers[i] !== -1 &&
+                    userAnswers[i] !== "";
+                  const answeredCount = paletteQuestions.filter((_, i) =>
+                    isAnsweredAt(i),
+                  ).length;
+                  const notAnsweredCount = paletteQuestions.filter(
+                    (_, i) => !isAnsweredAt(i) && visitedQuestions.has(i),
+                  ).length;
+                  const unattemptedCount =
+                    paletteQuestions.length - answeredCount - notAnsweredCount;
+                  const markedCount = paletteQuestions.filter((_, i) =>
+                    markedForReview.has(i),
+                  ).length;
+
+                  return (
+                    <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+                      <p className="mb-2 text-sm font-semibold text-slate-800">
+                        Question Palette
+                      </p>
+
+                      {/* Numbered grid */}
+                      <div className="grid max-h-48 grid-cols-5 gap-2 overflow-y-auto p-1">
+                        {paletteQuestions.map((_, i) => {
+                          const answered = isAnsweredAt(i);
+                          const visited = visitedQuestions.has(i);
+                          let boxColor =
+                            "bg-slate-100 text-slate-600 border-slate-300"; // Unattempted
+                          if (answered)
+                            boxColor =
+                              "bg-green-500 text-white border-green-600"; // Answered
+                          else if (visited)
+                            boxColor = "bg-red-500 text-white border-red-600"; // Not Answered
+                          const marked = markedForReview.has(i);
+                          if (marked)
+                            boxColor =
+                              "bg-purple-600 text-white border-purple-700"; // Marked for review
+
+                          return (
+                            <button
+                              key={i}
+                              type="button"
+                              onClick={() => {
+                                handleDirectQuestionClick(i);
+                                if (windowWidth < 1024) setIsSidebarOpen(false);
+                              }}
+                              title={`Question ${i + 1}`}
+                              className={`relative flex h-9 items-center justify-center rounded-lg border text-sm font-semibold ${boxColor} ${
+                                i === currentQuestion
+                                  ? "ring-2 ring-indigo-500 ring-offset-1"
+                                  : ""
+                              }`}
+                            >
+                              {i + 1}
+                              {marked && answered && (
+                                <span className="absolute -right-1 -top-1 h-3 w-3 rounded-full bg-green-400 ring-2 ring-white" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Legend */}
+                      <div className="mt-3 space-y-1.5 text-xs text-slate-700">
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-2">
+                            <span className="h-3 w-3 rounded bg-green-500" />
+                            Answered
+                          </span>
+                          <span className="font-semibold">{answeredCount}</span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-2">
+                            <span className="h-3 w-3 rounded bg-red-500" />
+                            Not Answered
+                          </span>
+                          <span className="font-semibold">
+                            {notAnsweredCount}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-2">
+                            <span className="h-3 w-3 rounded border border-slate-300 bg-slate-100" />
+                            Unattempted
+                          </span>
+                          <span className="font-semibold">
+                            {unattemptedCount}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-2">
+                            <span className="h-3 w-3 rounded bg-purple-600" />
+                            Marked for Review
+                          </span>
+                          <span className="font-semibold">{markedCount}</span>
+                        </div>
+                        <p className="pt-1 text-[11px] text-slate-500">
+                          A green dot on a purple box means it is answered and
+                          also marked for review.
+                        </p>
+                      </div>
+
+                      {/* Submit button sits below the palette */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!isSignedIn) openSignIn();
+                          else handleSubmitQuiz();
+                          if (windowWidth < 1024) setIsSidebarOpen(false);
+                        }}
+                        className={`mt-4 w-full rounded-xl px-4 py-3 text-sm font-bold text-white shadow-md transition ${
+                          isSignedIn
+                            ? "bg-red-600 hover:bg-red-700"
+                            : "bg-amber-500 hover:opacity-90"
+                        }`}
+                      >
+                        {isSignedIn ? "Submit Quiz" : "Login to Submit"}
+                      </button>
+                    </div>
+                  );
+                })()
+              ) : (
+                <p className="text-center text-xs text-slate-500">
+                  The question palette will appear here when you start a test.
+                </p>
+              )}
             </div>
           </div>
         </aside>
@@ -2735,6 +3198,144 @@ ${selectedLevel === level.id
                     Test your calculation speed, accuracy and problem-solving skills
                   </p>
                 </div>
+
+                {/* Entry form: details + class group */}
+                <form
+                  onSubmit={handleEntrySubmit}
+                  noValidate
+                  className="mx-auto mb-8 w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-lg sm:p-6"
+                >
+                  <h3 className="text-lg font-bold text-slate-800">
+                    Enter your details
+                  </h3>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Fill in the form and choose your class group to begin.
+                  </p>
+
+                  <div className="mt-5 space-y-4">
+                    <div>
+                      <label className="mb-1 block text-sm font-medium text-slate-700">
+                        Name
+                      </label>
+                      <input
+                        type="text"
+                        value={entryForm.name}
+                        onChange={(e) => {
+                          setEntryForm({ ...entryForm, name: e.target.value });
+                          setEntryErrors({ ...entryErrors, name: "" });
+                        }}
+                        placeholder="Enter your name"
+                        className={`w-full rounded-lg border px-3 py-2.5 outline-none focus:ring-2 focus:ring-indigo-500 ${entryErrors.name ? "border-red-400" : "border-slate-300"}`}
+                      />
+                      {entryErrors.name && (
+                        <p className="mt-1 text-xs text-red-600">{entryErrors.name}</p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-sm font-medium text-slate-700">
+                        Email
+                      </label>
+                      <input
+                        type="email"
+                        value={entryForm.email}
+                        onChange={(e) => {
+                          setEntryForm({ ...entryForm, email: e.target.value });
+                          setEntryErrors({ ...entryErrors, email: "" });
+                        }}
+                        placeholder="Enter email address"
+                        className={`w-full rounded-lg border px-3 py-2.5 outline-none focus:ring-2 focus:ring-indigo-500 ${entryErrors.email ? "border-red-400" : "border-slate-300"}`}
+                      />
+                      {entryErrors.email && (
+                        <p className="mt-1 text-xs text-red-600">{entryErrors.email}</p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-sm font-medium text-slate-700">
+                        Mobile Number
+                      </label>
+                      <input
+                        type="tel"
+                        value={entryForm.phone}
+                        onChange={(e) => {
+                          setEntryForm({ ...entryForm, phone: e.target.value });
+                          setEntryErrors({ ...entryErrors, phone: "" });
+                        }}
+                        placeholder="Enter mobile number"
+                        className={`w-full rounded-lg border px-3 py-2.5 outline-none focus:ring-2 focus:ring-indigo-500 ${entryErrors.phone ? "border-red-400" : "border-slate-300"}`}
+                      />
+                      {entryErrors.phone && (
+                        <p className="mt-1 text-xs text-red-600">{entryErrors.phone}</p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="mb-2 block text-sm font-medium text-slate-700">
+                        Choose your class group
+                      </label>
+
+                      {technologies.length === 0 ? (
+                        <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-500">
+                          Loading tests... If this takes long, please wait a
+                          minute and refresh the page.
+                        </p>
+                      ) : (
+                        <div className="grid gap-2 sm:grid-cols-3">
+                          {[...technologies]
+                            .sort((x, y) =>
+                              String(x.name).localeCompare(String(y.name), undefined, { numeric: true }),
+                            )
+                            .map((t) => {
+                              const lv = getLevelsForTech(t.id)[0];
+                              const selected = entryForm.group === t.id;
+                              return (
+                                <button
+                                  key={t.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setEntryForm({ ...entryForm, group: t.id });
+                                    setEntryErrors({ ...entryErrors, group: "" });
+                                  }}
+                                  className={`rounded-xl border-2 px-3 py-3 text-center transition ${
+                                    selected
+                                      ? "border-indigo-600 bg-indigo-50 text-indigo-700 shadow-sm"
+                                      : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300"
+                                  }`}
+                                >
+                                  <span className="flex items-center justify-center gap-2 text-base font-bold">
+                                    {selected && <CheckCircle size={16} />}
+                                    {t.name}
+                                  </span>
+                                  {lv && (
+                                    <span className="mt-1 block text-xs text-slate-500">
+                                      {lv.questions} Qs • {lv.time}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      )}
+                      {entryErrors.group && (
+                        <p className="mt-1 text-xs text-red-600">{entryErrors.group}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="mt-6 w-full rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-3 text-sm font-bold text-white shadow-md transition hover:opacity-90"
+                  >
+                    {isSignedIn ? "Continue" : "Sign in & Continue"}
+                  </button>
+                  {!isSignedIn && (
+                    <p className="mt-2 text-center text-xs text-slate-500">
+                      You will be asked to sign in first. Your details stay in
+                      the form.
+                    </p>
+                  )}
+                </form>
 
                 <div className={sidebarStyles.featureCardsGrid}>
                   {/* Card 1 */}
@@ -2868,15 +3469,6 @@ ${selectedLevel === level.id
                   </div>
                 </div>
 
-                <div className={sidebarStyles.ctaContainer}>
-                  <div className={sidebarStyles.ctaAccent}></div>
-                  <div className={sidebarStyles.ctaText}>
-                    <div className={sidebarStyles.ctaTextInner}>
-                      <Sparkles className={sidebarStyles.ctaSparkle} />
-                      Select any test to begin!
-                    </div>
-                  </div>
-                </div>
               </div>
             </div>
           ) : !selectedLevel ? (
@@ -2946,6 +3538,15 @@ ${selectedLevel === level.id
                   Thank you for completing the test, {getStudentDetails().name || "Student"}.
                   Your responses have been recorded securely. You may now close this window.
                 </p>
+                {ALLOW_RETAKE_FOR_TESTING && (
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="mt-6 rounded-lg border border-gray-300 px-5 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50"
+                  >
+                    Testing mode: take the test again
+                  </button>
+                )}
               </div>
             </div>
           ) : !isQuizStarted && !reviewMode && selectedTech && selectedLevel ? (
@@ -2953,17 +3554,11 @@ ${selectedLevel === level.id
             <div className={sidebarStyles.startQuizScreen}>
               <div className={sidebarStyles.startQuizCard}>
                 <div className={sidebarStyles.startQuizHeader}>
-                  <div className={sidebarStyles.startQuizIconContainer}>
-                    <PlayCircle size={48} className="text-blue-600" />
-                  </div>
                   <h2 className={sidebarStyles.startQuizTitle}>
                     Ready to Start?
                   </h2>
                   <p className={sidebarStyles.startQuizSubtitle}>
-                    Get ready for the {selectedTechObj?.name} test{" "}
-                    {selectedTechObj?.name?.charAt(0).toUpperCase() +
-                      selectedTechObj?.name?.slice(1)}{" "}
-                    quiz
+                    Please read the instructions carefully
                   </p>
 
                   <div className={sidebarStyles.quizInfoCard}>
@@ -3009,39 +3604,71 @@ ${selectedLevel === level.id
 
                     <div className={sidebarStyles.instructionsContainer}>
                       <h4 className={sidebarStyles.instructionsTitle}>
-                        Quiz Instructions:
+                        Quiz Instructions
                       </h4>
-                      <ul className={sidebarStyles.instructionsList}>
-                        <li className={sidebarStyles.instructionItem}>
-                          <CheckCircle
-                            size={14}
-                            className={sidebarStyles.instructionCheck}
-                          />
-                          Answer all questions within the time limit
-                        </li>
 
-                        <li className={sidebarStyles.instructionItem}>
-                          <CheckCircle
-                            size={14}
-                            className={sidebarStyles.instructionCheck}
-                          />
-                          Timer starts immediately when you click "Start Quiz"
-                        </li>
-                        <li className={sidebarStyles.instructionItem}>
-                          <CheckCircle
-                            size={14}
-                            className={sidebarStyles.instructionCheck}
-                          />
-                          Your progress is saved automatically
-                        </li>
-                        <li className={sidebarStyles.instructionItem}>
-                          <CheckCircle
-                            size={14}
-                            className={sidebarStyles.instructionCheck}
-                          />
-                          Camera and proctoring consent are required before the test starts
-                        </li>
-                      </ul>
+                      {(() => {
+                        const instructionGroups = [
+                          {
+                            title: "About the test",
+                            tone: "text-indigo-700 bg-indigo-50 border-indigo-100",
+                            items: [
+                              `This test has ${questions.length} questions and a time limit of ${getTimeLimit(selectedTech, selectedLevel) / 60} minutes.`,
+                              'The timer starts as soon as you click "Start Quiz". It cannot be paused.',
+                              "You can move between questions using the Question Palette, or the Previous and Next buttons. You can change an answer any time before you submit.",
+                              "Your answers are saved automatically.",
+                              "When the time is over, your test is submitted automatically. If you finish early, click Submit Quiz.",
+                            ],
+                          },
+                          {
+                            title: "Before you begin",
+                            tone: "text-emerald-700 bg-emerald-50 border-emerald-100",
+                            items: [
+                              "You will be asked for your name, email and phone number.",
+                              "Camera permission is required. Keep your camera on and your face clearly visible during the whole test.",
+                              "Only you should be in front of the camera. Photos are taken during the test for monitoring.",
+                            ],
+                          },
+                          {
+                            title: "Rules you must follow",
+                            tone: "text-rose-700 bg-rose-50 border-rose-100",
+                            items: [
+                              "The test opens in full screen. Do not exit full screen.",
+                              "Do not switch to another tab or window.",
+                              "If you leave full screen or switch tabs, you get a warning. You get 2 warnings. On the 3rd time, your test is submitted automatically.",
+                              "If more than one person is seen in the camera, you get a warning. If it happens again, your test is submitted automatically.",
+                            ],
+                          },
+                        ];
+
+                        return (
+                          <div className="mt-3 space-y-4">
+                            {instructionGroups.map((group) => (
+                              <div key={group.title} className="text-left">
+                                <p
+                                  className={`mb-2 inline-block rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-wide ${group.tone}`}
+                                >
+                                  {group.title}
+                                </p>
+                                <ul className="space-y-2">
+                                  {group.items.map((text, idx) => (
+                                    <li
+                                      key={idx}
+                                      className="flex items-start gap-2 text-sm leading-6 text-slate-700"
+                                    >
+                                      <CheckCircle
+                                        size={16}
+                                        className="mt-1 flex-shrink-0 text-emerald-500"
+                                      />
+                                      <span>{text}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -3068,6 +3695,14 @@ ${selectedLevel === level.id
                       <span className="font-bold">Start Quiz</span>
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={handleHomeClick}
+                      className="mt-3 text-sm font-medium text-slate-500 underline hover:text-indigo-600"
+                    >
+                      Change class group
+                    </button>
+
                   </div>
                 </div>
               </div>
@@ -3076,126 +3711,88 @@ ${selectedLevel === level.id
             // Quiz in progress OR Review Mode
             <div className={sidebarStyles.quizContainer}>
               {/* Timer and progress bar */}
-              <div className={sidebarStyles.quizHeaderCard}>
-                <div className={sidebarStyles.quizHeader}>
-                  <h1 className={sidebarStyles.quizTitle}>
-                    {selectedTechObj?.name?.charAt(0).toUpperCase() +
-                      selectedTechObj?.name?.slice(1)} Quiz
-                    {reviewMode && (
-                      <span className={sidebarStyles.reviewModeBadge}>
-                        Review Mode
-                      </span>
-                    )}
-                  </h1>
-                  <div className={sidebarStyles.statsGrid}>
-                    {/* Timer display */}
-                    <div
-                      className={`${sidebarStyles.timerDisplay} ${timeColor}`}
-                    >
-                      <Clock size={16} />
-                      <span className={sidebarStyles.timerText}>
-                        {isSubmitted || reviewMode
-                          ? "00:00"
-                          : formatTime(timeLeft)}
-                      </span>
-                    </div>
-                    <span className={sidebarStyles.questionBadge}>
-                      Question {currentQuestion + 1} of {questions.length}
-                    </span>
-                    {isLoggedIn && selectedLevel && (
-                      <div className={sidebarStyles.progressList}>
-                        {(() => {
-                          const progress = getProgressForTechLevel(
-                            selectedTech,
-                            selectedLevel,
-                          );
-                          if (progress.answered > 0) {
-                            return (
-                              <div className={sidebarStyles.progressItem}>
-                                <p className={sidebarStyles.progressText}>
-                                  {selectedLevel === "default"
-                                    ? "Test"
-                                    : selectedLevel.charAt(0).toUpperCase() + selectedLevel.slice(1)}
-                                  : {progress.answered}/{progress.total}{" "}
-                                  questions answered
-                                </p>
-                              </div>
-                            );
-                          }
-                          return null;
-                        })()}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className={sidebarStyles.mainProgressBarContainer}>
-                  <div
-                    className={sidebarStyles.mainProgressBar}
-                    style={{
-                      width: `${((currentQuestion + 1) / (questions.length || 1)) * 100}%`,
-                    }}
-                  />
-                </div>
-
-                {/* Question status indicators */}
-                <div className={sidebarStyles.questionIndicators}>
-                  {questions.map((_, index) => {
-                    const isCurrent = index === currentQuestion;
-                    const status = getQuestionStatus(index);
-
-                    let statusColors;
-
-                    // REVIEW MODE COLORS
-                    if (reviewMode) {
-                      if (status === "correct") {
-                        statusColors = {
-                          bgColor: "bg-green-100",
-                          textColor: "text-green-700",
-                        };
-                      } else if (status === "incorrect") {
-                        statusColors = {
-                          bgColor: "bg-red-600",
-                          textColor: "text-red-600",
-                        };
-                      } else {
-                        statusColors = {
-                          bgColor: "bg-amber-100",
-                          textColor: "text-amber-600",
-                        };
-                      }
-                    } else {
-                      // normal quiz mode
-                      statusColors = getQuestionStatusColor(status, false);
-                    }
-
-                    const isAnswered =
-                      userAnswers[index] !== undefined &&
-                      userAnswers[index] !== -1;
-
-                    let borderColor = "";
-                    if (isCurrent) {
-                      borderColor = sidebarStyles.currentQuestion;
-                    }
-
-                    // Add our subtle filled indicator class when question answered
-                    const indicatorExtraClass = isAnswered
-                      ? "filled-indicator"
-                      : "";
-
+              <div className="mb-8 rounded-2xl border border-green-200 bg-white p-5 shadow-sm sm:p-6">
+                {(() => {
+                  const totalQs = questions.length || 1;
+                  const answeredCount = questions.filter((_, i) => {
+                    const a = userAnswers[i];
                     return (
-                      <button
-                        key={index}
-                        onClick={() => handleDirectQuestionClick(index)}
-                        className={`${sidebarStyles.questionIndicator} ${statusColors.bgColor} ${statusColors.textColor} ${borderColor} ${indicatorExtraClass}`}
-                        title={`Question ${index + 1}`}
-                        disabled={!isQuizStarted && !reviewMode}
-                      >
-                        {index + 1}
-                      </button>
+                      a !== undefined &&
+                      a !== null &&
+                      a !== -1 &&
+                      !(typeof a === "string" && a.trim() === "")
                     );
-                  })}
-                </div>
+                  }).length;
+                  const notAnsweredCount = totalQs - answeredCount;
+                  const percentDone = Math.round((answeredCount / totalQs) * 100);
+                  const percentLeft = 100 - percentDone;
+                  const groupName = selectedTechObj?.name
+                    ? selectedTechObj.name.charAt(0).toUpperCase() + selectedTechObj.name.slice(1)
+                    : "";
+
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        {/* Test name */}
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-green-50">
+                            <FileText size={24} className="text-green-600" />
+                          </div>
+                          <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
+                            <span className="font-medium text-slate-500">Test Name :</span>{" "}
+                            {groupName} Quiz
+                            {reviewMode && (
+                              <span className="ml-3 rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-700">
+                                Review Mode
+                              </span>
+                            )}
+                          </h1>
+                        </div>
+
+                        {/* Running timer (green) */}
+                        <div
+                          className="flex items-center gap-3 rounded-2xl px-5 py-3 shadow-md"
+                          style={{
+                            background: "linear-gradient(135deg, #16A34A 0%, #22C55E 100%)",
+                          }}
+                        >
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/25">
+                            <Clock size={24} className="text-white" />
+                          </div>
+                          <div className="leading-tight">
+                            <p className="text-xs font-medium uppercase tracking-wider text-green-50">
+                              Time Remaining
+                            </p>
+                            <p
+                              className="text-3xl font-extrabold text-white sm:text-4xl"
+                              style={{ fontVariantNumeric: "tabular-nums", letterSpacing: "0.04em" }}
+                            >
+                              {isSubmitted || reviewMode ? "00:00" : formatTime(timeLeft)}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Progress */}
+                      <div className="mt-5">
+                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+                          <span className="font-semibold text-green-700">
+                            Attempted: {answeredCount} / {questions.length} ({percentDone}%)
+                          </span>
+                          <span className="font-medium text-slate-500">
+                            Not attempted: {notAnsweredCount} ({percentLeft}%)
+                          </span>
+                        </div>
+                        <div className="h-3 w-full overflow-hidden rounded-full bg-gray-200">
+                          <div
+                            className="h-full rounded-full bg-green-600 transition-all duration-300"
+                            style={{ width: `${percentDone}%` }}
+                          />
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
 
                 {/* Time warning */}
                 {!isSubmitted && !reviewMode && timeLeft < 60 && (
@@ -3274,6 +3871,15 @@ ${selectedLevel === level.id
                         </label>
                         <input
                           type="text"
+                          id={`sm-answer-${currentQuestion}`}
+                          name={`sm-answer-${currentQuestion}`}
+                          autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          aria-autocomplete="none"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
                           value={currentAnswer}
                           onChange={(e) => handleShortAnswerChange(e.target.value)}
                           disabled={!isQuizStarted || isSubmitted || reviewMode}
@@ -3385,20 +3991,66 @@ ${selectedLevel === level.id
                   className={`${sidebarStyles.prevButton} ${currentQuestion === 0 || (!isQuizStarted && !reviewMode)
                       ? sidebarStyles.prevButtonDisabled
                       : sidebarStyles.prevButtonEnabled
-                    }`}
+                    } hover:brightness-110`}
+                  style={{
+                    backgroundImage: "none",
+                    backgroundColor:
+                      currentQuestion === 0 || (!isQuizStarted && !reviewMode)
+                        ? "#D1D5DB"
+                        : "#6B7280",
+                    color:
+                      currentQuestion === 0 || (!isQuizStarted && !reviewMode)
+                        ? "#6B7280"
+                        : "#FFFFFF",
+                    opacity: 1,
+                  }}
                 >
                   <ArrowLeft size={18} />
                   <span>Previous Question</span>
                 </button>
 
                 <div className={sidebarStyles.navRightContainer}>
+                  {/* Mark for Review (purple) */}
+                  {!isSubmitted && !reviewMode && isQuizStarted && (
+                    <button
+                      type="button"
+                      onClick={toggleMarkForReview}
+                      className="flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold shadow-sm transition hover:brightness-110"
+                      style={
+                        markedForReview.has(currentQuestion)
+                          ? {
+                              backgroundColor: "#7E22CE",
+                              color: "#FFFFFF",
+                              border: "2px solid #7E22CE",
+                            }
+                          : {
+                              backgroundColor: "#F5F3FF",
+                              color: "#7E22CE",
+                              border: "2px solid #A855F7",
+                            }
+                      }
+                    >
+                      <Flag size={18} />
+                      <span>
+                        {markedForReview.has(currentQuestion)
+                          ? "Marked for Review (click to undo)"
+                          : "Mark for Review"}
+                      </span>
+                    </button>
+                  )}
+
                   {!isSubmitted &&
                     !reviewMode &&
                     isQuizStarted &&
                     currentQuestion < questions.length - 1 && (
                       <button
                         onClick={() => handleQuestionNavigation("next")}
-                        className={sidebarStyles.nextButton}
+                        className={`${sidebarStyles.nextButton} hover:brightness-110`}
+                        style={{
+                          backgroundImage: "none",
+                          backgroundColor: "#16A34A",
+                          color: "#FFFFFF",
+                        }}
                       >
                         <span>Next Question</span>
                         <ArrowRight size={18} />
@@ -3412,7 +4064,12 @@ ${selectedLevel === level.id
                       className={`${sidebarStyles.submitButton} ${isSubmitted
                           ? sidebarStyles.submitButtonResults
                           : sidebarStyles.submitButtonQuiz
-                        } ${!isSignedIn ? "bg-amber-500" : ""}`}
+                        } ${!isSignedIn ? "bg-amber-500" : ""} ${!isSubmitted ? "lg:hidden" : ""}`}
+                      style={
+                        isSignedIn && !isSubmitted
+                          ? { backgroundImage: "none", backgroundColor: "#DC2626" }
+                          : undefined
+                      }
                     >
                       {!isSignedIn
                         ? "Login to Submit"
@@ -3497,6 +4154,39 @@ ${selectedLevel === level.id
         </div>
       )}
 
+      {showFullscreenPrompt && isQuizStarted && !isSubmitted && !reviewMode && (
+        <div className="fixed inset-0 z-[10010] flex items-center justify-center bg-slate-900 px-4">
+          <div className="w-[480px] max-w-[92vw] rounded-2xl bg-white p-8 text-center shadow-2xl">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-amber-100">
+              <AlertCircle className="text-amber-600" size={30} />
+            </div>
+            <h3 className="text-2xl font-semibold text-slate-800">
+              Return to Full Screen
+            </h3>
+            <p className="mt-3 text-sm leading-relaxed text-slate-600">
+              This test must stay in full screen. Your questions are hidden until
+              you return, and the timer is still running.
+            </p>
+            {screenViolationCount > 0 && (
+              <p className="mt-3 text-xs font-medium text-slate-500">
+                Warnings used: {Math.min(screenViolationCount, MAX_SCREEN_VIOLATIONS - 1)} of {MAX_SCREEN_VIOLATIONS - 1}.
+                If you leave the test screen one more time, your test will be
+                submitted automatically.
+              </p>
+            )}
+            <button
+              onClick={async () => {
+                const ok = await enterFullscreen();
+                if (ok) setShowFullscreenPrompt(false);
+              }}
+              className="mt-6 rounded-lg bg-indigo-600 px-6 py-2.5 font-semibold text-white shadow-md transition hover:bg-indigo-700"
+            >
+              Return to Full Screen
+            </button>
+          </div>
+        </div>
+      )}
+
       {showNavigationWarning && isQuizStarted && !isSubmitted && (
         <div className="fixed inset-0 z-[10001] flex items-center justify-center">
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
@@ -3510,10 +4200,10 @@ ${selectedLevel === level.id
               </h3>
             </div>
             <p className="text-slate-600 text-sm leading-relaxed">
-              You left the quiz screen. This is warning {screenViolationCount} of 3. If you leave the quiz screen one more time after the third warning, your test will be submitted automatically.
+              You left the quiz screen. This is warning {screenViolationCount} of {MAX_SCREEN_VIOLATIONS - 1}. If you leave the quiz screen one more time, your test will be submitted automatically.
             </p>
             <p className="mt-3 text-xs font-medium text-slate-500">
-              Screen violations: {screenViolationCount}/4
+              Screen violations: {screenViolationCount}/{MAX_SCREEN_VIOLATIONS}
             </p>
             <div className="flex justify-end mt-6">
               <button
@@ -3542,6 +4232,18 @@ ${selectedLevel === level.id
               </div>
             </div>
 
+            {getStudentDetails().name &&
+            getStudentDetails().email &&
+            getStudentDetails().phone ? (
+              <div className="mt-6 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+                <p className="font-semibold text-slate-800">
+                  {getStudentDetails().name}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {getStudentDetails().email} • {getStudentDetails().phone}
+                </p>
+              </div>
+            ) : (
             <div className="space-y-4 mt-6">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Name</label>
@@ -3576,6 +4278,7 @@ ${selectedLevel === level.id
                 />
               </div>
             </div>
+            )}
 
             <div className="mt-5 rounded-lg border border-indigo-100 bg-indigo-50 p-3">
               <label className="flex items-start gap-3 cursor-pointer">
@@ -3654,6 +4357,15 @@ ${selectedLevel === level.id
               Once submitted, you cannot change your answers. Unattempted
               questions will be marked as incomplete.
             </p>
+            {markedForReview.size > 0 && (
+              <p
+                className="mt-3 rounded-lg px-3 py-2 text-sm font-medium"
+                style={{ backgroundColor: "#F5F3FF", color: "#7E22CE" }}
+              >
+                You still have {markedForReview.size} question
+                {markedForReview.size > 1 ? "s" : ""} marked for review.
+              </p>
+            )}
 
             <div className="flex justify-end gap-3 mt-6">
               <button
@@ -3666,7 +4378,7 @@ ${selectedLevel === level.id
               {/* ✅ FIXED BUTTON: Seedha confirmSubmit call hoga yahan */}
               <button
                 onClick={() => confirmSubmit("manual")}
-                className="px-5 py-2 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 transition font-semibold shadow-md"
+                className="px-5 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700 transition font-semibold shadow-md"
               >
                 Submit Quiz
               </button>
