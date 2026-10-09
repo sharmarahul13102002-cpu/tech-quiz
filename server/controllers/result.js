@@ -1,6 +1,119 @@
 import Result from "../model/Result.js";
 import User from "../model/User.js";
+import Quiz from "../model/Quiz.js";
+import TestSession from "../model/TestSession.js";
 import { getAuth } from "@clerk/express";
+
+
+// ==========================================
+// SERVER-SIDE MARKING
+// The browser only sends the student's answers.
+// The marks are worked out here, from the quiz in the database,
+// so nobody can change their score from the browser.
+// ==========================================
+
+const OPTION_LETTERS = ["A", "B", "C", "D"];
+
+const isShortAnswerQuestion = (q) =>
+    q.type === "short_answer" ||
+    ((!q.options || q.options.length === 0) && !!q.answerText);
+
+// Index (0-3) of the correct option, or -1 if it cannot be found
+const getCorrectIndex = (q) => {
+    const options = Array.isArray(q.options) ? q.options : [];
+    const rawKey = String(q.answerKey ?? "").trim();
+    const rawText = String(q.answerText ?? "").trim();
+
+    const letter = rawKey.toUpperCase();
+    if (OPTION_LETTERS.includes(letter)) return OPTION_LETTERS.indexOf(letter);
+
+    if (/^\d+$/.test(rawKey)) {
+        const n = Number(rawKey);
+        if (n >= 0 && n < options.length) return n;
+        if (n >= 1 && n <= options.length) return n - 1;
+    }
+
+    if (rawText) {
+        const wanted = rawText.toLowerCase();
+        let i = options.findIndex(
+            (o) => String(o).trim().toLowerCase() === wanted
+        );
+        if (i === -1) {
+            i = options.findIndex((o) => {
+                const t = String(o).trim().toLowerCase();
+                return t && (t.includes(wanted) || wanted.includes(t));
+            });
+        }
+        return i;
+    }
+
+    return -1;
+};
+
+const isUnanswered = (a) =>
+    a === undefined ||
+    a === null ||
+    a === -1 ||
+    a === "-1" ||
+    (typeof a === "string" && a.trim() === "");
+
+// Marks the answers. Returns the score, the cleaned answers to store,
+// and the correct answers to show the student AFTER they have submitted.
+const markAnswers = (quiz, rawAnswers) => {
+    const questions = quiz.questions || [];
+    let correct = 0;
+    let wrong = 0;
+    const storedAnswers = [];
+    const answerReveal = [];
+
+    questions.forEach((q, index) => {
+        const ua = rawAnswers[index];
+        const correctIndex = getCorrectIndex(q);
+        const shortQ = isShortAnswerQuestion(q);
+
+        answerReveal.push({
+            correctIndex: correctIndex,
+            answerText: String(q.answerText || "")
+        });
+
+        if (isUnanswered(ua)) {
+            storedAnswers.push("");
+            return;
+        }
+
+        if (shortQ) {
+            const userText = String(ua).trim().toLowerCase();
+            const correctText = String(q.answerText || "").trim().toLowerCase();
+            storedAnswers.push(String(ua).trim().slice(0, 300));
+            if (correctText && userText === correctText) correct++;
+            else wrong++;
+            return;
+        }
+
+        const picked = Number(ua);
+        storedAnswers.push(
+            Number.isInteger(picked) && picked >= 0 && picked < OPTION_LETTERS.length
+                ? OPTION_LETTERS[picked]
+                : ""
+        );
+        if (Number.isInteger(picked) && correctIndex >= 0 && picked === correctIndex) {
+            correct++;
+        } else {
+            wrong++;
+        }
+    });
+
+    const total = questions.length;
+
+    return {
+        correct,
+        wrong,
+        total,
+        accuracy: total > 0 ? Math.round((correct / total) * 100) : 0,
+        storedAnswers,
+        answerReveal
+    };
+};
 
 
 // ==========================================
@@ -82,6 +195,64 @@ export const CreatemyResult = async (req, res) => {
 
 
         // ==========================================
+        // ONE TEST SESSION PER STUDENT
+        // If another tab / device took over and is still active,
+        // this page is not allowed to submit.
+        // ==========================================
+
+        const activeSession = await TestSession.findOne({ clerkId: userId });
+        const sentSessionId = String(req.body.testSessionId || "");
+
+        if (
+            activeSession &&
+            sentSessionId &&
+            activeSession.sessionId !== sentSessionId &&
+            Date.now() - new Date(activeSession.lastSeen).getTime() < 45 * 1000
+        ) {
+            return res.status(409).json({
+                error: "Test open elsewhere",
+                message:
+                    "This test is open in another tab or device. Please submit it from there."
+            });
+        }
+
+        const sessionTakeovers = activeSession ? activeSession.takeovers : 0;
+
+
+        // ==========================================
+        // MARK THE TEST ON THE SERVER
+        // Marks sent by the browser are ignored.
+        // ==========================================
+
+        if (!Array.isArray(req.body.answers)) {
+            return res.status(400).json({
+                error: "Answers missing",
+                message: "Please refresh the page and submit again"
+            });
+        }
+
+        const quiz = await Quiz.findOne({
+            grade: String(req.body.grade).trim()
+        })
+            .collation({ locale: "en", strength: 2 })
+            .lean();
+
+        if (!quiz) {
+            return res.status(404).json({
+                error: "Quiz not found",
+                message: "No quiz was found for this class"
+            });
+        }
+
+        const marks = markAnswers(quiz, req.body.answers);
+
+        console.log(
+            "MARKED ON SERVER:",
+            marks.correct, "correct,", marks.wrong, "wrong of", marks.total
+        );
+
+
+        // ==========================================
         // SCREEN VIOLATION DATA
         // ==========================================
 
@@ -92,8 +263,118 @@ export const CreatemyResult = async (req, res) => {
             req.body.submissionReason || "manual";
 
 
+        // ==========================================
+        // TAB SWITCH / WINDOW BLUR LOG
+        // Clean the data from the browser before saving it
+        // (max 200 entries, valid dates only, known reasons only)
+        // ==========================================
+
+        const rawFocusEvents = Array.isArray(req.body.focusLossEvents)
+            ? req.body.focusLossEvents.slice(0, 200)
+            : [];
+
+        const focusLossEvents = rawFocusEvents
+            .map((e) => {
+                const leftAt = new Date(e && e.leftAt);
+                const returnedAt =
+                    e && e.returnedAt ? new Date(e.returnedAt) : null;
+
+                return {
+                    leftAt: leftAt,
+                    returnedAt:
+                        returnedAt && !isNaN(returnedAt.getTime())
+                            ? returnedAt
+                            : null,
+                    secondsAway: Math.max(0, Number(e && e.secondsAway) || 0),
+                    reason:
+                        e && e.reason === "window_blur"
+                            ? "window_blur"
+                            : "tab_switch"
+                };
+            })
+            .filter((e) => !isNaN(e.leftAt.getTime()));
+
+        const focusLossCount = Math.max(
+            Number(req.body.focusLossCount) || 0,
+            focusLossEvents.length
+        );
+
+        const focusLossSeconds = focusLossEvents.reduce(
+            (total, e) => total + e.secondsAway,
+            0
+        );
+
+
+        // ==========================================
+        // EXTRA SCREEN + CAMERA / MICROPHONE LOG
+        // Clean the data from the browser before saving it
+        // ==========================================
+
+        const allowedDeviceEvents = [
+            "extra_screen_at_start",
+            "extra_screen_connected",
+            "extra_screen_removed",
+            "camera_added",
+            "camera_removed",
+            "mic_added",
+            "mic_removed",
+            "speaker_added",
+            "speaker_removed",
+            "gamepad_connected",
+            "gamepad_removed",
+            "earphone_connected",
+            "earphone_at_start",
+            "different_person",
+            "phone_detected",
+            "book_detected",
+            "proctor_camera_stopped",
+            "proctor_camera_restored",
+            "camera_covered",
+            "camera_uncovered",
+            "copy_attempt",
+            "cut_attempt",
+            "paste_attempt",
+            "right_click",
+            "key_blocked",
+            "print_screen"
+        ];
+
+        const rawDeviceEvents = Array.isArray(req.body.deviceEvents)
+            ? req.body.deviceEvents.slice(0, 200)
+            : [];
+
+        const deviceEvents = rawDeviceEvents
+            .map((e) => ({
+                at: new Date(e && e.at),
+                type: allowedDeviceEvents.includes(e && e.type)
+                    ? e.type
+                    : "other",
+                detail: String((e && e.detail) || "").slice(0, 120)
+            }))
+            .filter((e) => !isNaN(e.at.getTime()));
+
+        const extraScreenAtStart = ["yes", "no", "unknown"].includes(
+            req.body.extraScreenAtStart
+        )
+            ? req.body.extraScreenAtStart
+            : "unknown";
+
+        const blockedActionCount = Math.min(
+            Math.max(Number(req.body.blockedActionCount) || 0, 0),
+            100000
+        );
+
+        const deviceEventCount = Math.max(
+            Number(req.body.deviceEventCount) || 0,
+            deviceEvents.length
+        );
+
+
         console.log("GRADE:", req.body.grade);
         console.log("SCREEN VIOLATIONS:", screenViolations);
+        console.log("FOCUS LOSS COUNT:", focusLossCount);
+        console.log("EXTRA SCREEN AT START:", extraScreenAtStart);
+        console.log("DEVICE EVENTS:", deviceEventCount);
         console.log("SUBMISSION REASON:", submissionReason);
 
 
@@ -129,13 +410,15 @@ export const CreatemyResult = async (req, res) => {
 
             grade: req.body.grade,
 
-            totalQuestions: Number(req.body.totalQuestions || 0),
+            totalQuestions: marks.total,
 
-            correct: Number(req.body.correct || 0),
+            correct: marks.correct,
 
-            wrong: Number(req.body.wrong || 0),
+            wrong: marks.wrong,
 
-            accuracy: Number(req.body.accuracy || 0),
+            accuracy: marks.accuracy,
+
+            answers: marks.storedAnswers,
 
             timeTaken: Number(req.body.timeTaken || 0),
 
@@ -150,6 +433,22 @@ export const CreatemyResult = async (req, res) => {
 
             screenViolations: screenViolations,
 
+            focusLossCount: focusLossCount,
+
+            focusLossSeconds: focusLossSeconds,
+
+            focusLossEvents: focusLossEvents,
+
+            extraScreenAtStart: extraScreenAtStart,
+
+            deviceEventCount: deviceEventCount,
+
+            deviceEvents: deviceEvents,
+
+            blockedActionCount: blockedActionCount,
+
+            sessionTakeovers: sessionTakeovers,
+
             submissionReason: submissionReason,
 
 
@@ -159,6 +458,14 @@ export const CreatemyResult = async (req, res) => {
 
             startDate: req.body.startDate || new Date()
         });
+
+
+        // The test is finished: forget the active session
+        try {
+            await TestSession.deleteOne({ clerkId: userId });
+        } catch (e) {
+            console.log("Could not clear test session:", e.message);
+        }
 
 
         // ==========================================
@@ -178,7 +485,12 @@ export const CreatemyResult = async (req, res) => {
         // SEND RESULT
         // ==========================================
 
-        return res.status(201).json(result);
+        // The correct answers are sent back ONLY now, after the test is saved,
+        // so the student can see the review screen.
+        return res.status(201).json({
+            ...result.toObject(),
+            answerReveal: marks.answerReveal
+        });
 
     } catch (err) {
 

@@ -52,10 +52,12 @@ export default function InstructionsScreen({
           </div>
 
           {/* test details */}
-          <div className="mt-7 grid gap-3 sm:grid-cols-3">
+          <div className={`mt-7 grid gap-3 ${timeMinutes ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
             <StatTile icon={Users} label="Class Group" value={groupName} />
             <StatTile icon={HelpCircle} label="Questions" value={questionCount} />
-            <StatTile icon={Clock} label="Time Limit" value={`${timeMinutes} min`} />
+            {timeMinutes ? (
+              <StatTile icon={Clock} label="Time Limit" value={`${timeMinutes} min`} />
+            ) : null}
           </div>
 
           {/* instructions */}

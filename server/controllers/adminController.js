@@ -84,7 +84,7 @@ export const uploadQuiz = async (req, res) => {
 };
 
 // =====================================================
-// GET ALL QUIZZES
+// GET ALL QUIZZES  (ADMIN ONLY - includes the answers)
 // =====================================================
 export const getAllQuizzes = async (req, res) => {
   try {
@@ -95,6 +95,43 @@ export const getAllQuizzes = async (req, res) => {
     res.status(200).json(quizzes);
   } catch (error) {
     console.error("GET QUIZZES ERROR:", error);
+
+    res.status(500).json({
+      success: false,
+      message: error.message || "Server error while fetching quizzes",
+    });
+  }
+};
+
+// =====================================================
+// GET QUIZZES FOR STUDENTS
+// Same as above, but WITHOUT the answers (answerKey / answerText),
+// so students cannot find the answers in the browser.
+// =====================================================
+export const getStudentQuizzes = async (req, res) => {
+  try {
+    const quizzes = await Quiz.find()
+      .sort({ updatedAt: -1 })
+      .select("-createdBy")
+      .lean();
+
+    const safeQuizzes = quizzes.map((quiz) => ({
+      _id: quiz._id,
+      grade: quiz.grade,
+      timeLimit: quiz.timeLimit,
+      totalQuestions: quiz.totalQuestions,
+      updatedAt: quiz.updatedAt,
+      questions: (quiz.questions || []).map((q) => ({
+        _id: q._id,
+        question: q.question,
+        type: q.type,
+        options: q.options,
+      })),
+    }));
+
+    res.status(200).json(safeQuizzes);
+  } catch (error) {
+    console.error("GET STUDENT QUIZZES ERROR:", error);
 
     res.status(500).json({
       success: false,

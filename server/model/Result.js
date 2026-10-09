@@ -91,11 +91,87 @@ const resultSchema = new mongoose.Schema(
     },
 
     // ==========================================
+    // TAB SWITCH / WINDOW BLUR LOG
+    // Every time the student left the test tab or clicked another window.
+    //   focusLossCount   = how many times
+    //   focusLossSeconds = total seconds away
+    //   focusLossEvents  = one entry per time (when left, when back, reason)
+    //   reason: "tab_switch" or "window_blur"
+    // ==========================================
+    focusLossCount: {
+      type: Number,
+      default: 0,
+    },
+
+    focusLossSeconds: {
+      type: Number,
+      default: 0,
+    },
+
+    focusLossEvents: [
+      {
+        _id: false,
+        leftAt: { type: Date },
+        returnedAt: { type: Date, default: null },
+        secondsAway: { type: Number, default: 0 },
+        reason: { type: String },
+      },
+    ],
+
+    // ==========================================
+    // EXTRA SCREEN + CAMERA / MICROPHONE CHANGES
+    //   extraScreenAtStart: "yes" | "no" | "unknown" (browser cannot tell)
+    //   deviceEvents: one entry per event (second screen connected/removed,
+    //   camera or microphone plugged in / removed, test camera stopped)
+    // ==========================================
+    extraScreenAtStart: {
+      type: String,
+      default: "unknown",
+    },
+
+    deviceEventCount: {
+      type: Number,
+      default: 0,
+    },
+
+    deviceEvents: [
+      {
+        _id: false,
+        at: { type: Date },
+        type: { type: String },
+        detail: { type: String, default: "" },
+      },
+    ],
+
+    // How many times the student tried to copy, paste, right-click,
+    // print, save or open developer tools during the test
+    blockedActionCount: {
+      type: Number,
+      default: 0,
+    },
+
+    // How many times the test was opened in another tab / device
+    // while this student was taking it
+    sessionTakeovers: {
+      type: Number,
+      default: 0,
+    },
+
+    // The student's answers, marked on the server.
+    // One entry per question, in order: "A"/"B"/"C"/"D" for MCQ,
+    // the typed text for short answer, "" when not attempted.
+    answers: {
+      type: [String],
+      default: [],
+    },
+
+    // ==========================================
     // SUBMISSION REASON
     //
     // manual
     // time_up
     // screen_navigation
+    // multiple_people
     // ==========================================
     submissionReason: {
       type: String,
@@ -123,4 +199,4 @@ const resultSchema = new mongoose.Schema(
 
 const Result = mongoose.model("Result", resultSchema);
 
-export default Result;
+export default Result; //server/model/Result.js

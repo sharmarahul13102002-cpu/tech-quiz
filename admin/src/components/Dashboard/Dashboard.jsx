@@ -11,7 +11,6 @@ import {
   ChevronRight,
   AlertCircle,
   Clock,
-  RefreshCw,
   Download,
   Trash2,
 } from "lucide-react";
@@ -121,6 +120,7 @@ const Dashboard = () => {
 
   const [studentResults, setStudentResults] = useState([]);
   const [loadingResults, setLoadingResults] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
 
   const [evidenceSnapshots, setEvidenceSnapshots] = useState([]);
   const [showEvidenceModal, setShowEvidenceModal] = useState(false);
@@ -1186,32 +1186,77 @@ const Dashboard = () => {
 
   /* =========================================================
      EXPORT STUDENT RESULTS TO EXCEL
+     (the results are only shown in this Excel file)
+     Sheet 1 "Student Results"  = one row per student
+     Sheet 2 "Away Log"         = one row every time a student left the
+                                  test tab / clicked another window
      ========================================================= */
 
-  const exportResultsToExcel = () => {
-    if (!Array.isArray(studentResults) || studentResults.length === 0) {
-      setToast({ show: true, type: "error", message: "No student results available to export" });
-      return;
-    }
-
+  const exportResultsToExcel = async () => {
     try {
-      const excelData = studentResults.map((result, index) => {
+      setIsExporting(true);
+
+      // always download the newest results
+      const fresh = await request("/result/all-results");
+      const allResults = Array.isArray(fresh) ? fresh : [];
+      setStudentResults(allResults);
+
+      // Only the 3 real class groups go in the Excel (Grade 1-2, 3-4, 5-7).
+      // Other groups (used only for testing) are left out.
+      // Works for names like "Grade 1-2", "Class 3-4", "5-7", "Grade 5 - 7", "1 to 2".
+      const REAL_GROUPS = ["1-2", "3-4", "5-7"];
+      const isRealGroup = (grade) => {
+        const match = String(grade || "").match(/(\d+)\s*(?:-|–|—|to)\s*(\d+)/i);
+        return !!match && REAL_GROUPS.includes(`${match[1]}-${match[2]}`);
+      };
+      const results = allResults.filter((r) => isRealGroup(r.grade));
+
+      if (results.length === 0) {
+        setToast({
+          show: true,
+          type: "error",
+          message: "No results found for Grade 1-2, 3-4 or 5-7 to export",
+        });
+        return;
+      }
+
+      const getSubmissionReason = (reason) => {
+        if (reason === "screen_navigation") return "Auto submitted - left quiz screen 3 times";
+        if (reason === "multiple_people") return "Auto submitted - multiple people detected twice";
+        if (reason === "forbidden_object") return "Auto submitted - phone / book seen twice";
+        if (reason === "screen_navigation_warning") return "Left quiz screen before submission";
+        if (reason === "time_up") return "Time limit exceeded";
+        return "Manual submission";
+      };
+
+      const getAwayReason = (reason) =>
+        reason === "window_blur" ? "Clicked another window" : "Switched tab / app";
+
+      // how many "Q time" columns are needed (tests can have 30, 45, 67... questions)
+      let maxQuestions = 0;
+      results.forEach((r) => {
+        maxQuestions = Math.max(maxQuestions, Number(r.totalQuestions) || 0);
+        (Array.isArray(r.questionTimes) ? r.questionTimes : []).forEach((q) => {
+          maxQuestions = Math.max(maxQuestions, Number(q.questionNumber) || 0);
+        });
+      });
+
+      /* ---------- SHEET 1: STUDENT RESULTS ---------- */
+
+      // One "Results" sheet for each test (each uploaded CSV = one class group)
+      const buildResultsSheet = (groupResults) => {
+      let groupMaxQuestions = 0;
+      groupResults.forEach((r) => {
+        groupMaxQuestions = Math.max(groupMaxQuestions, Number(r.totalQuestions) || 0);
+        (Array.isArray(r.questionTimes) ? r.questionTimes : []).forEach((q) => {
+          groupMaxQuestions = Math.max(groupMaxQuestions, Number(q.questionNumber) || 0);
+        });
+      });
+
+      const excelData = groupResults.map((result, index) => {
         const questionTimes = Array.isArray(result.questionTimes) ? result.questionTimes : [];
-        const getQuestionTime = (questionNumber) => {
-          const question = questionTimes.find(
-            (item) => Number(item.questionNumber) === Number(questionNumber)
-          );
-          return question ? `${Number(question.timeTaken) || 0}s` : "0s";
-        };
 
-        const getSubmissionReason = () => {
-          if (result.submissionReason === "screen_navigation") return "Auto submitted - left quiz screen twice";
-          if (result.submissionReason === "screen_navigation_warning") return "Left quiz screen before submission";
-          if (result.submissionReason === "time_up") return "Time limit exceeded";
-          return "Manual submission";
-        };
-
-        return {
+        const row = {
           "#": index + 1,
           "Student Name": result.studentName || "—",
           "Clerk User ID": result.userId || "—",
@@ -1223,29 +1268,45 @@ const Dashboard = () => {
           "Wrong": result.wrong ?? 0,
           "Accuracy": `${result.accuracy ?? 0}%`,
           "Total Time": formatTime(result.timeTaken),
-          "Q1 Time": getQuestionTime(1), "Q2 Time": getQuestionTime(2),
-          "Q3 Time": getQuestionTime(3), "Q4 Time": getQuestionTime(4),
-          "Q5 Time": getQuestionTime(5), "Q6 Time": getQuestionTime(6),
-          "Q7 Time": getQuestionTime(7), "Q8 Time": getQuestionTime(8),
-          "Q9 Time": getQuestionTime(9), "Q10 Time": getQuestionTime(10),
-          "Q11 Time": getQuestionTime(11), "Q12 Time": getQuestionTime(12),
-          "Q13 Time": getQuestionTime(13), "Q14 Time": getQuestionTime(14),
-          "Q15 Time": getQuestionTime(15),
+          "Times Left Test (tab / window)":
+            result.focusLossCount === undefined ? "—" : result.focusLossCount,
+          "Total Time Away From Test":
+            result.focusLossCount === undefined ? "—" : formatTime(result.focusLossSeconds),
+          "Extra Screen at Start":
+            result.extraScreenAtStart === "yes"
+              ? "Yes"
+              : result.extraScreenAtStart === "no"
+              ? "No"
+              : result.extraScreenAtStart === "unknown"
+              ? "Could not check"
+              : "—",
+          "Screen / Device Events":
+            result.deviceEventCount === undefined ? "—" : result.deviceEventCount,
+          "Opened in Another Tab / Device":
+            result.sessionTakeovers === undefined ? "—" : result.sessionTakeovers,
+          "Blocked Attempts (copy / paste / keys)":
+            result.blockedActionCount === undefined ? "—" : result.blockedActionCount,
           "Screen Violations": result.screenViolations ?? 0,
           "Proctoring Evidence": result.userId ? "View Images" : "—",
-          "Submission Reason": getSubmissionReason(),
+          "Submission Reason": getSubmissionReason(result.submissionReason),
           "Submitted": formatDate(result.createdAt || result.startDate),
         };
+
+        for (let n = 1; n <= groupMaxQuestions; n++) {
+          const q = questionTimes.find((item) => Number(item.questionNumber) === n);
+          row[`Q${n} Time`] = q ? `${Number(q.timeTaken) || 0}s` : "0s";
+        }
+
+        return row;
       });
 
       const worksheet = XLSX.utils.json_to_sheet(excelData);
+      const columnNames = Object.keys(excelData[0]);
 
-      const evidenceColumnIndex = excelData.length > 0
-        ? Object.keys(excelData[0]).indexOf("Proctoring Evidence")
-        : -1;
+      const evidenceColumnIndex = columnNames.indexOf("Proctoring Evidence");
 
       if (evidenceColumnIndex !== -1) {
-        studentResults.forEach((result, index) => {
+        groupResults.forEach((result, index) => {
           if (!result?.userId) return;
 
           const cellAddress = XLSX.utils.encode_cell({
@@ -1262,24 +1323,180 @@ const Dashboard = () => {
         });
       }
 
-      worksheet["!cols"] = [
-        {wch:5},{wch:22},{wch:32},{wch:32},{wch:16},{wch:16},{wch:16},{wch:12},{wch:12},{wch:12},{wch:14},
-        {wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},{wch:10},
-        {wch:20},{wch:20},{wch:45},{wch:25}
-      ];
+      const columnWidths = {
+        "#": 5,
+        "Student Name": 22,
+        "Clerk User ID": 32,
+        "Email": 32,
+        "Mobile": 16,
+        "Grade / Class": 16,
+        "Total Questions": 16,
+        "Correct": 10,
+        "Wrong": 10,
+        "Accuracy": 10,
+        "Total Time": 12,
+        "Times Left Test (tab / window)": 28,
+        "Total Time Away From Test": 26,
+        "Extra Screen at Start": 22,
+        "Screen / Device Events": 22,
+        "Opened in Another Tab / Device": 30,
+        "Blocked Attempts (copy / paste / keys)": 34,
+        "Screen Violations": 18,
+        "Proctoring Evidence": 20,
+        "Submission Reason": 45,
+        "Submitted": 24,
+      };
+      worksheet["!cols"] = columnNames.map((name) => ({ wch: columnWidths[name] || 10 }));
+      return worksheet;
+      };
+
+      /* ---------- SHEET 2: AWAY LOG ---------- */
+
+      const awayRows = [];
+      results.forEach((result) => {
+        const events = Array.isArray(result.focusLossEvents) ? result.focusLossEvents : [];
+        events.forEach((event, eventIndex) => {
+          awayRows.push({
+            "Student Name": result.studentName || "—",
+            "Email": result.email || "—",
+            "Grade / Class": result.grade || "—",
+            "Test Submitted": formatDate(result.createdAt || result.startDate),
+            "Time #": eventIndex + 1,
+            "Left Test At": formatDate(event.leftAt),
+            "Came Back At": event.returnedAt ? formatDate(event.returnedAt) : "Did not come back",
+            "Seconds Away": Number(event.secondsAway) || 0,
+            "Time Away": formatTime(event.secondsAway),
+            "What Happened": getAwayReason(event.reason),
+          });
+        });
+      });
+
+      const awaySheet =
+        awayRows.length > 0
+          ? XLSX.utils.json_to_sheet(awayRows)
+          : XLSX.utils.aoa_to_sheet([
+              ["No student left the test tab or clicked another window."],
+            ]);
+
+      if (awayRows.length > 0) {
+        awaySheet["!cols"] = [
+          { wch: 22 }, { wch: 32 }, { wch: 16 }, { wch: 24 }, { wch: 8 },
+          { wch: 24 }, { wch: 24 }, { wch: 14 }, { wch: 12 }, { wch: 26 },
+        ];
+      } else {
+        awaySheet["!cols"] = [{ wch: 60 }];
+      }
+
+      /* ---------- SHEET 3: DEVICE LOG ---------- */
+
+      const deviceLabels = {
+        extra_screen_at_start: "Second screen found when test started",
+        extra_screen_connected: "Second screen connected during test",
+        extra_screen_removed: "Second screen removed",
+        camera_added: "Camera plugged in",
+        camera_removed: "Camera removed",
+        mic_added: "Microphone plugged in",
+        mic_removed: "Microphone removed",
+        speaker_added: "Speaker / headphone plugged in",
+        speaker_removed: "Speaker / headphone removed",
+        gamepad_connected: "Game controller connected",
+        gamepad_removed: "Game controller removed",
+        earphone_connected: "Earphones / headset connected during test (not allowed)",
+        earphone_at_start: "Earphones / Bluetooth headset already connected at test start",
+        different_person: "Different person detected (face did not match test start)",
+        phone_detected: "Mobile phone seen in camera view",
+        book_detected: "Book / notebook seen in camera view",
+        proctor_camera_stopped: "Test camera stopped (test was blocked)",
+        proctor_camera_restored: "Test camera back on (test continued)",
+        camera_covered: "Camera covered / shutter closed (test was blocked)",
+        camera_uncovered: "Camera uncovered (test continued)",
+        copy_attempt: "Tried to copy (blocked)",
+        cut_attempt: "Tried to cut (blocked)",
+        paste_attempt: "Tried to paste (blocked)",
+        right_click: "Right-click (blocked)",
+        key_blocked: "Blocked shortcut key pressed",
+        print_screen: "PrintScreen key pressed (cannot be blocked)",
+        other: "Other device change",
+      };
+
+      const deviceRows = [];
+      results.forEach((result) => {
+        const events = Array.isArray(result.deviceEvents) ? result.deviceEvents : [];
+        events.forEach((event) => {
+          deviceRows.push({
+            "Student Name": result.studentName || "—",
+            "Email": result.email || "—",
+            "Grade / Class": result.grade || "—",
+            "Test Submitted": formatDate(result.createdAt || result.startDate),
+            "Time": formatDate(event.at),
+            "What Happened": deviceLabels[event.type] || deviceLabels.other,
+            "Device / Detail": event.detail || "—",
+          });
+        });
+      });
+
+      const deviceSheet =
+        deviceRows.length > 0
+          ? XLSX.utils.json_to_sheet(deviceRows)
+          : XLSX.utils.aoa_to_sheet([
+              ["No extra screen or camera / microphone change was recorded."],
+            ]);
+
+      deviceSheet["!cols"] =
+        deviceRows.length > 0
+          ? [{ wch: 22 }, { wch: 32 }, { wch: 16 }, { wch: 24 }, { wch: 24 }, { wch: 38 }, { wch: 40 }]
+          : [{ wch: 60 }];
 
       const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, "Student Results");
+
+      // Group the results by test (class group) and add one sheet for each
+      const resultsByTest = new Map();
+      results.forEach((result) => {
+        const key = String(result.grade || "Unknown").trim() || "Unknown";
+        if (!resultsByTest.has(key)) resultsByTest.set(key, []);
+        resultsByTest.get(key).push(result);
+      });
+
+      const usedSheetNames = new Set(["Away Log", "Device Log"]);
+      const makeSheetName = (testName) => {
+        // Excel sheet names: max 31 characters, no  \ / ? * [ ] :
+        const clean = String(testName).replace(/[\\/?*[\]:]/g, "-").trim();
+        let name = `${clean} Results`.slice(0, 31);
+        let counter = 2;
+        while (usedSheetNames.has(name.toLowerCase()) || usedSheetNames.has(name)) {
+          const suffix = ` (${counter})`;
+          name = `${clean} Results`.slice(0, 31 - suffix.length) + suffix;
+          counter += 1;
+        }
+        usedSheetNames.add(name);
+        return name;
+      };
+
+      Array.from(resultsByTest.keys())
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+        .forEach((testName) => {
+          XLSX.utils.book_append_sheet(
+            workbook,
+            buildResultsSheet(resultsByTest.get(testName)),
+            makeSheetName(testName)
+          );
+        });
+
+      XLSX.utils.book_append_sheet(workbook, awaySheet, "Away Log");
+      XLSX.utils.book_append_sheet(workbook, deviceSheet, "Device Log");
 
       const fileName = `SPEED_MATH_STUDENT_RESULTS_${new Date().toISOString().slice(0, 10)}.xlsx`;
       XLSX.writeFile(workbook, fileName);
 
-      setToast({ show: true, type: "success", message: "Student results exported to Excel successfully" });
+      setToast({ show: true, type: "success", message: "Student results downloaded as Excel" });
     } catch (error) {
       console.log("EXCEL EXPORT ERROR:", error);
-      setToast({ show: true, type: "error", message: "Failed to export student results" });
+      setToast({ show: true, type: "error", message: error.message || "Failed to export student results" });
+    } finally {
+      setIsExporting(false);
     }
   };
+
 
   /* =========================================================
      FORMAT DATE
@@ -2051,302 +2268,31 @@ const Dashboard = () => {
               )}
             </div>
 
-            {/* STUDENT RESULTS */}
+            {/* STUDENT RESULTS - Excel download only */}
 
             <div className="mt-6 bg-white rounded-2xl shadow-xl overflow-hidden">
-              <div className="p-5 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div>
                   <h2 className="text-xl font-bold text-gray-800">
                     Student Test Results
                   </h2>
 
                   <p className="text-sm text-gray-500 mt-1">
-                    View submitted test results from students
+                    Download all submitted results as an Excel file. It
+                    also shows how much time each student was away from
+                    the test.
                   </p>
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <button
-                    onClick={exportResultsToExcel}
-                    disabled={loadingResults || studentResults.length === 0}
-                    className="flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700 disabled:opacity-50"
-                  >
-                    <Download size={16} />
-                    Export Excel
-                  </button>
-
-                  <button
-                    onClick={async () => {
-                      await loadStudentResults();
-                      await loadLatestQuiz();
-                    }}
-                    disabled={loadingResults || loadingQuiz}
-                    className="flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-purple-600 text-white text-sm font-semibold hover:bg-purple-700 disabled:opacity-50"
-                  >
-                    <RefreshCw
-                      size={16}
-                      className={loadingResults || loadingQuiz ? "animate-spin" : ""}
-                    />
-                    {loadingResults || loadingQuiz ? "Loading..." : "Refresh Results"}
-                  </button>
-                </div>
+                <button
+                  onClick={exportResultsToExcel}
+                  disabled={isExporting}
+                  className="flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700 disabled:opacity-50"
+                >
+                  <Download size={18} />
+                  {isExporting ? "Preparing Excel..." : "Download Excel"}
+                </button>
               </div>
-
-              {!loadingResults &&
-                studentResults.length === 0 && (
-                  <div className="p-10 text-center">
-                    <FileText
-                      size={48}
-                      className="mx-auto text-gray-300 mb-3"
-                    />
-
-                    <h3 className="text-lg font-semibold text-gray-600">
-                      No student results yet
-                    </h3>
-
-                    <p className="text-sm text-gray-400 mt-1">
-                      Submitted test results will appear here.
-                    </p>
-                  </div>
-                )}
-
-              {studentResults.length > 0 && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-gray-50 border-b border-gray-200">
-                      <tr>
-                        <th className="px-4 py-3 text-left font-semibold text-gray-600">
-                          #
-                        </th>
-
-                        <th className="px-4 py-3 text-left font-semibold text-gray-600">
-                          Student
-                        </th>
-
-                        <th className="px-4 py-3 text-left font-semibold text-gray-600">
-                          Contact
-                        </th>
-
-                        <th className="px-4 py-3 text-left font-semibold text-gray-600">
-                          Test
-                        </th>
-
-                        <th className="px-4 py-3 text-center font-semibold text-gray-600">
-                          Questions
-                        </th>
-
-                        <th className="px-4 py-3 text-center font-semibold text-gray-600">
-                          Correct
-                        </th>
-
-                        <th className="px-4 py-3 text-center font-semibold text-gray-600">
-                          Wrong
-                        </th>
-
-                        <th className="px-4 py-3 text-center font-semibold text-gray-600">
-                          Accuracy
-                        </th>
-
-                        <th className="px-4 py-3 text-center font-semibold text-gray-600">
-                          Total Time
-                        </th>
-
-                        <th className="px-4 py-3 text-center font-semibold text-gray-600">
-                          Question-wise Time
-                        </th>
-
-                        <th className="px-4 py-3 text-center font-semibold text-gray-600">
-                          Screen Violations
-                        </th>
-
-                        <th className="px-4 py-3 text-center font-semibold text-gray-600">
-                          Proctoring Evidence
-                        </th>
-
-                        <th className="px-4 py-3 text-left font-semibold text-gray-600">
-                          Submission Reason
-                        </th>
-
-                        <th className="px-4 py-3 text-left font-semibold text-gray-600">
-                          Submitted
-                        </th>
-                      </tr>
-                    </thead>
-
-                    <tbody className="divide-y divide-gray-100">
-                      {studentResults.map(
-                        (result, index) => (
-                          <tr
-                            key={
-                              result._id || index
-                            }
-                            className="hover:bg-gray-50"
-                          >
-                            <td className="px-4 py-4 text-gray-500">
-                              {index + 1}
-                            </td>
-
-                            <td className="px-4 py-4">
-                              <div className="font-semibold text-gray-800">
-                                {result.studentName ||
-                                  "—"}
-                              </div>
-
-                              <div className="text-xs text-gray-400 mt-1">
-                                ID:{" "}
-                                {result.userId || "—"}
-                              </div>
-                            </td>
-
-                            <td className="px-4 py-4">
-                              <div className="text-gray-700">
-                                {result.email || "—"}
-                              </div>
-
-                              <div className="text-gray-500 text-xs mt-1">
-                                {result.phone || "—"}
-                              </div>
-                            </td>
-
-                            <td className="px-4 py-4">
-                              <div className="font-medium text-gray-700">
-                                {result.grade || "—"}
-                              </div>
-                            </td>
-
-                            <td className="px-4 py-4 text-center text-gray-700">
-                              {result.totalQuestions ?? 0}
-                            </td>
-
-                            <td className="px-4 py-4 text-center">
-                              <span className="inline-flex items-center gap-1 text-green-600 font-semibold">
-                                <CheckCircle size={15} />
-                                {result.correct ?? 0}
-                              </span>
-                            </td>
-
-                            <td className="px-4 py-4 text-center">
-                              <span className="inline-flex items-center gap-1 text-red-600 font-semibold">
-                                <XCircle size={15} />
-                                {result.wrong ?? 0}
-                              </span>
-                            </td>
-
-                            <td className="px-4 py-4 text-center">
-                              <span className="font-bold text-blue-600">
-                                {result.accuracy ?? 0}%
-                              </span>
-                            </td>
-
-                            <td className="px-4 py-4 text-center">
-                              <span className="inline-flex items-center gap-1 text-gray-600">
-                                <Clock size={15} />
-                                {formatTime(
-                                  result.timeTaken
-                                )}
-                              </span>
-                            </td>
-
-                            <td className="px-4 py-4">
-                              {Array.isArray(
-                                result.questionTimes
-                              ) &&
-                              result.questionTimes
-                                .length > 0 ? (
-                                <div className="flex flex-wrap gap-1.5 min-w-[220px]">
-                                  {result.questionTimes.map(
-                                    (
-                                      item,
-                                      qIndex
-                                    ) => (
-                                      <span
-                                        key={`${result._id || index}-q-${item.questionNumber ?? qIndex + 1}`}
-                                        className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700"
-                                      >
-                                        Q
-                                        {item.questionNumber ??
-                                          qIndex + 1}
-                                        :{" "}
-                                        {formatTime(
-                                          item.timeTaken
-                                        )}
-                                      </span>
-                                    )
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="text-gray-400">
-                                  —
-                                </span>
-                              )}
-                            </td>
-
-                            <td className="px-4 py-4 text-center">
-                              <span
-                                className={`inline-flex items-center justify-center min-w-[32px] px-2 py-1 rounded-full text-xs font-bold ${
-                                  (result.screenViolations ??
-                                    0) > 0
-                                    ? "bg-red-100 text-red-700"
-                                    : "bg-green-100 text-green-700"
-                                }`}
-                              >
-                                {result.screenViolations ?? 0}
-                              </span>
-                            </td>
-
-                            <td className="px-4 py-4 text-center">
-                              {result.userId ? (
-                                <button
-                                  type="button"
-                                  onClick={() => openProctoringEvidence(result)}
-                                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
-                                >
-                                  <Eye size={14} />
-                                  View Images
-                                </button>
-                              ) : (
-                                <span className="text-gray-400">—</span>
-                              )}
-                            </td>
-
-                            <td className="px-4 py-4 min-w-[240px]">
-                              <span
-                                className={`inline-flex px-2 py-1 rounded-full text-xs font-semibold ${
-                                  result.submissionReason ===
-                                  "screen_navigation"
-                                    ? "bg-red-100 text-red-700"
-                                    : result.submissionReason ===
-                                      "time_up"
-                                    ? "bg-yellow-100 text-yellow-700"
-                                    : "bg-green-100 text-green-700"
-                                }`}
-                              >
-                                {result.submissionReason ===
-                                "screen_navigation"
-                                  ? "Auto submitted - left quiz screen twice"
-                                  : result.submissionReason ===
-                                    "screen_navigation_warning"
-                                  ? "Left quiz screen before submission"
-                                  : result.submissionReason ===
-                                    "time_up"
-                                  ? "Time limit exceeded"
-                                  : "Manual submission"}
-                              </span>
-                            </td>
-
-                            <td className="px-4 py-4 text-gray-500 whitespace-nowrap">
-                              {formatDate(
-                                result.createdAt ||
-                                  result.startDate
-                              )}
-                            </td>
-                          </tr>
-                        )
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
             </div>
           </div>
 

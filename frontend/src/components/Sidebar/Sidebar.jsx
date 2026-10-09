@@ -32,6 +32,7 @@ import {
   Brain,
   FileText,
   Flag,
+  VideoOff,
 } from "lucide-react";
 import { useApi } from "../../services/api/api.js";
 import DetailsScreen from "../DetailsScreen/DetailsScreen";
@@ -83,10 +84,79 @@ const levelColorMap = {
 // Violations 1 and 2 only show a warning.
 const MAX_SCREEN_VIOLATIONS = 3;
 
+// TIMER SWITCH: false = timer hidden and the test is NOT auto-submitted when
+// time ends. Change to true to bring the timer back.
+const SHOW_TIMER = false;
+
+// Must be the same version as the installed @mediapipe/tasks-vision package
+// (check with: npm ls @mediapipe/tasks-vision). Installed: 1.0.1
+const MEDIAPIPE_WASM_BASE =
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.0.1/wasm";
+
 // TESTING MODE: while this is true, a student can take the same test again and
 // again (the "already submitted" result is not restored).
-// BEFORE GOING LIVE: change this to false.
-const ALLOW_RETAKE_FOR_TESTING = true;
+// It is ON only when frontend/.env has:  VITE_ALLOW_RETAKE=true
+// On the live site (Netlify) that value does not exist, so it is OFF.
+const ALLOW_RETAKE_FOR_TESTING = import.meta.env.VITE_ALLOW_RETAKE === "true";
+
+// ---------------------------------------------------------------
+// ANSWER KEYS ARE NOT SENT TO THE BROWSER DURING THE TEST.
+// The server marks the test. After the student submits, the server sends the
+// correct answers back and they are kept here only for the review screen.
+// ---------------------------------------------------------------
+// A random id for THIS page load. The server uses it to know which tab / device
+// is the active one when the student has the test open in more than one place.
+const TEST_SESSION_ID =
+  typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : String(Date.now()) + Math.random().toString(36).slice(2);
+
+const REVEAL_KEY = "techAnswerRevealV1";
+
+const readSavedReveals = () => {
+  try {
+    return JSON.parse(localStorage.getItem(REVEAL_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+};
+
+const writeSavedReveal = (tech, reveal) => {
+  try {
+    const all = readSavedReveals();
+    all[tech] = reveal;
+    localStorage.setItem(REVEAL_KEY, JSON.stringify(all));
+  } catch {
+    /* storage can be blocked - the review still works in this session */
+  }
+};
+
+const clearSavedReveal = (tech) => {
+  try {
+    const all = readSavedReveals();
+    delete all[tech];
+    localStorage.setItem(REVEAL_KEY, JSON.stringify(all));
+  } catch {
+    /* ignore */
+  }
+};
+
+const withReveal = (question, r) =>
+  r
+    ? {
+        ...question,
+        correctAnswer: Number.isInteger(r.correctIndex) ? r.correctIndex : -1,
+        correctAnswerText: r.answerText || "",
+        answerText: r.answerText || "",
+      }
+    : question;
+
+const withoutReveal = (question) => ({
+  ...question,
+  correctAnswer: -1,
+  correctAnswerText: "",
+  answerText: "",
+});
 
 const isFullscreenSupported = () =>
   typeof document !== "undefined" &&
@@ -182,6 +252,39 @@ const Sidebar = () => {
   // Short quiet time right after the test opens, so nothing is counted while
   // the screen is still settling into full screen.
   const testGraceUntilRef = useRef(0);
+  // Focus-loss log: every time the student leaves the test tab or clicks another
+  // window (visibilitychange + blur). Only logged and sent to the server.
+  const focusLossEventsRef = useRef([]);
+  const focusEpisodeRef = useRef(null);
+  // Screen & device log: extra screen (HDMI / second monitor) and camera / mic
+  // plugged in or removed during the test. Only logged and sent to the server.
+  const deviceEventsRef = useRef([]);
+  const extraScreenAtStartRef = useRef(null); // null = not checked, "yes" | "no" | "unknown"
+  const [showExtraScreenWarning, setShowExtraScreenWarning] = useState(false);
+  const [deviceWarning, setDeviceWarning] = useState("");
+  // Phone / book seen: 1st time = blocking warning with OK, 2nd time = auto-submit
+  const [forbiddenObjectNotice, setForbiddenObjectNotice] = useState(null);
+  const forbiddenObjectCountRef = useRef(0);
+  // Blocked actions during the test (copy / paste / right-click / shortcut keys)
+  const blockedCountRef = useRef(0);
+  const blockedTypeCountsRef = useRef({});
+  const blockedNoticeTimerRef = useRef(null);
+  // One test session per student: true when another tab / device took over
+  const [sessionLost, setSessionLost] = useState(false);
+  const sessionLostRef = useRef(false);
+  const freshStartRef = useRef(false);
+  const [blockedNotice, setBlockedNotice] = useState("");
+  // Camera lost during the test -> the test is blocked until it comes back
+  const cameraLostRef = useRef(false);
+  const cameraLostAtRef = useRef(0);
+  const cameraRetryingRef = useRef(false);
+  const [cameraLost, setCameraLost] = useState(false);
+  // "stopped" = unplugged / off, "covered" = lens covered or camera shutter closed
+  const cameraLostKindRef = useRef("stopped");
+  const [cameraLostKind, setCameraLostKind] = useState("stopped");
+  const frameCanvasRef = useRef(null);
+  const coveredStrikesRef = useRef(0);
+  const uncoveredStrikesRef = useRef(0);
   // Always points to the newest confirmSubmit so automatic submission sends the
   // student's latest answers (not the answers from when the test started).
   const confirmSubmitRef = useRef(null);
@@ -198,6 +301,22 @@ const Sidebar = () => {
   const proctoringSessionIdRef = useRef(null);
   const proctoringActiveRef = useRef(false);
   const proctoringEventCooldownRef = useRef({});
+  // Max number of event photos (not counting the 30-second photos) per test
+  const eventPhotoCountRef = useRef(0);
+
+  // Extra camera checks: different person, phone / book in view
+  const faceApiRef = useRef(null);
+  const objectDetectorRef = useRef(null);
+  const objectCheckIntervalRef = useRef(null);
+  const identityCheckIntervalRef = useRef(null);
+  const identityRefTimerRef = useRef(null);
+  const referenceDescriptorRef = useRef(null);
+  const identityBusyRef = useRef(false);
+  const identityStrikesRef = useRef(0);
+  const differentPersonIncidentRef = useRef(false);
+  const lastFaceCountRef = useRef(0);
+  const objectStateRef = useRef({});
+  const lastEarphoneAtRef = useRef(0);
 
   // Multiple-person detection is counted by INCIDENT, not by every detector tick.
   // While multiple faces remain visible, only one warning is counted. The next
@@ -240,7 +359,7 @@ const Sidebar = () => {
     // Do not use isQuizStarted here. React state updates are asynchronous, and
     // this function is also called from the start sequence before the next render.
     // proctoringActiveRef is the authoritative guard for an active evidence session.
-    if (!proctoringActiveRef.current || !cameraStreamRef.current || !cameraVideoRef.current) {
+    if (!proctoringActiveRef.current || cameraLostRef.current || !cameraStreamRef.current || !cameraVideoRef.current) {
       console.warn("PROCTORING SNAPSHOT SKIPPED: camera/session not ready", {
         eventType,
         active: proctoringActiveRef.current,
@@ -309,9 +428,13 @@ const Sidebar = () => {
     }
   };
 
+  const MAX_EVENT_PHOTOS = 60;
+
   const recordProctoringEvent = async (eventType) => {
     if (!proctoringActiveRef.current) return;
+    if (eventPhotoCountRef.current >= MAX_EVENT_PHOTOS) return;
     if (!canCaptureProctoringEvent(eventType)) return;
+    eventPhotoCountRef.current += 1;
     await captureProctoringSnapshot(eventType);
   };
 
@@ -321,7 +444,7 @@ const Sidebar = () => {
 
       const { FaceDetector, FilesetResolver } = await import("@mediapipe/tasks-vision");
       const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm"
+        MEDIAPIPE_WASM_BASE
       );
 
       faceDetectorRef.current = await FaceDetector.createFromOptions(vision, {
@@ -339,6 +462,243 @@ const Sidebar = () => {
       console.error("FACE DETECTION INIT ERROR:", error);
       return null;
     }
+  };
+
+  // ---------- Extra camera checks ----------
+  // Face matching uses the face-api library and its small models, loaded from the
+  // internet when the test starts. If they cannot be loaded the check is skipped
+  // and the test goes on normally.
+  const FACE_API_BASE = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12";
+  const DIFFERENT_PERSON_DISTANCE = 0.65; // above this the face is not the same person
+  const DIFFERENT_PERSON_STRIKES = 3; // checks in a row (8 seconds apart)
+
+  const loadFaceApi = async () => {
+    try {
+      if (faceApiRef.current) return faceApiRef.current;
+      if (!window.faceapi) {
+        await new Promise((resolve, reject) => {
+          const el = document.createElement("script");
+          el.src = `${FACE_API_BASE}/dist/face-api.js`;
+          el.async = true;
+          el.onload = resolve;
+          el.onerror = () => reject(new Error("face-api script could not be loaded"));
+          document.head.appendChild(el);
+        });
+      }
+      const api = window.faceapi;
+      if (!api) return null;
+      await api.nets.tinyFaceDetector.loadFromUri(`${FACE_API_BASE}/model`);
+      await api.nets.faceLandmark68TinyNet.loadFromUri(`${FACE_API_BASE}/model`);
+      await api.nets.faceRecognitionNet.loadFromUri(`${FACE_API_BASE}/model`);
+      faceApiRef.current = api;
+      return api;
+    } catch (error) {
+      console.error("FACE MATCH INIT ERROR:", error);
+      return null;
+    }
+  };
+
+  const computeFaceDescriptor = async (api) => {
+    const video = cameraVideoRef.current;
+    if (!api || !video || !video.videoWidth) return null;
+    const found = await api
+      .detectSingleFace(
+        video,
+        new api.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 })
+      )
+      .withFaceLandmarks(true)
+      .withFaceDescriptor();
+    return found?.descriptor || null;
+  };
+
+  const initializeObjectDetector = async () => {
+    try {
+      if (objectDetectorRef.current) return objectDetectorRef.current;
+      const { ObjectDetector, FilesetResolver } = await import("@mediapipe/tasks-vision");
+      const vision = await FilesetResolver.forVisionTasks(
+        MEDIAPIPE_WASM_BASE
+      );
+      objectDetectorRef.current = await ObjectDetector.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath:
+            "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite",
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO",
+        scoreThreshold: 0.5,
+        categoryAllowlist: ["cell phone", "book"],
+      });
+      return objectDetectorRef.current;
+    } catch (error) {
+      console.error("OBJECT DETECTION INIT ERROR:", error);
+      return null;
+    }
+  };
+
+  const handleDifferentPerson = (distance) => {
+    if (differentPersonIncidentRef.current) return;
+    differentPersonIncidentRef.current = true;
+    addDeviceEvent(
+      "different_person",
+      `Face does not match the face at test start (difference ${distance.toFixed(2)})`
+    );
+    setDeviceWarning(
+      "A different person seems to be taking this test. Only the registered student may take it. This has been recorded."
+    );
+  };
+
+  // First time: the test is blocked by a warning until the student presses OK.
+  // Second time: the test is submitted automatically.
+  const handleForbiddenObject = async (eventType, label, what) => {
+    if (
+      !proctoringActiveRef.current ||
+      hasAutoSubmittedRef.current ||
+      autoSubmissionInProgressRef.current
+    ) {
+      return;
+    }
+
+    const count = forbiddenObjectCountRef.current + 1;
+    forbiddenObjectCountRef.current = count;
+    addDeviceEvent(eventType, `${label} seen in the camera view (time ${count})`);
+
+    if (count === 1) {
+      setDeviceWarning("");
+      setForbiddenObjectNotice({
+        final: false,
+        text: `${what} was seen in the camera view. Phones and books are not allowed during the test. Please remove it now and press OK to continue. If it is seen again, your test will be submitted automatically. This has been recorded.`,
+      });
+      return;
+    }
+
+    // Second time: lock everything and submit
+    hasAutoSubmittedRef.current = true;
+    autoSubmissionInProgressRef.current = true;
+    setShowNavigationWarning(false);
+    setShowStudentDetailsModal(false);
+    setShowSubmitModal(false);
+    setDeviceWarning("");
+    setForbiddenObjectNotice({
+      final: true,
+      text: `${what} was seen in the camera view again. Your test is being submitted automatically.`,
+    });
+
+    // Evidence photo of the second time, even if the normal cooldown blocks it
+    await captureProctoringSnapshot(eventType);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    if (confirmSubmitRef.current) {
+      await confirmSubmitRef.current("forbidden_object");
+    }
+  };
+
+  const acknowledgeForbiddenObject = () => {
+    setForbiddenObjectNotice(null);
+    // If the phone / book is still in view, it counts as a new sighting
+    // (after 2 more checks) and the test is submitted.
+    const state = objectStateRef.current || {};
+    Object.keys(state).forEach((key) => {
+      state[key].incident = false;
+      state[key].hits = 0;
+      state[key].lastSeen = 0;
+    });
+  };
+
+  const startExtraCameraChecks = async () => {
+    // A) Phone / book in the camera view (checked every 3 seconds)
+    initializeObjectDetector().then((detector) => {
+      if (!detector || !proctoringActiveRef.current) return;
+      objectStateRef.current = {
+        phone: { hits: 0, incident: false, lastSeen: 0 },
+        book: { hits: 0, incident: false, lastSeen: 0 },
+      };
+      objectCheckIntervalRef.current = setInterval(() => {
+        if (!proctoringActiveRef.current || cameraLostRef.current || !cameraVideoRef.current) return;
+        try {
+          const result = detector.detectForVideo(cameraVideoRef.current, Date.now());
+          const names = (result?.detections || []).flatMap((d) =>
+            (d.categories || []).map((c) => c.categoryName)
+          );
+          const now = Date.now();
+          [
+            ["phone", "cell phone", "phone_detected", "A mobile phone was seen in the camera view. Phones are not allowed during the test. This has been recorded."],
+            ["book", "book", "book_detected", "A book or notebook was seen in the camera view. Books are not allowed during the test. This has been recorded."],
+          ].forEach(([key, label, eventType]) => {
+            const st = objectStateRef.current[key];
+            if (names.includes(label)) {
+              st.hits += 1;
+              st.lastSeen = now;
+              // seen in 2 checks in a row = real, not a flicker
+              if (st.hits >= 2 && !st.incident) {
+                st.incident = true;
+                handleForbiddenObject(
+                  eventType,
+                  label,
+                  key === "phone" ? "A mobile phone" : "A book or notebook"
+                );
+              }
+            } else {
+              st.hits = 0;
+              // gone for 10 seconds = the next sighting is a new incident
+              if (st.incident && now - st.lastSeen > 10000) st.incident = false;
+            }
+          });
+        } catch (error) {
+          console.error("OBJECT DETECTION ERROR:", error);
+        }
+      }, 3000);
+    });
+
+    // B) Same person all the way through the test
+    const api = await loadFaceApi();
+    if (!api || !proctoringActiveRef.current) return;
+
+    // Remember the face seen at the start (average of 4 clear views).
+    // The picture is not stored; only 128 numbers are kept in memory.
+    const samples = [];
+    let tries = 0;
+    const gather = async () => {
+      if (!proctoringActiveRef.current) return;
+      tries += 1;
+      try {
+        if (lastFaceCountRef.current === 1 && !cameraLostRef.current) {
+          const d = await computeFaceDescriptor(api);
+          if (d) samples.push(Array.from(d));
+        }
+      } catch (error) {
+        console.error("FACE REFERENCE ERROR:", error);
+      }
+      if (samples.length >= 4) {
+        const avg = new Array(samples[0].length).fill(0);
+        samples.forEach((v) => v.forEach((x, i) => { avg[i] += x / samples.length; }));
+        referenceDescriptorRef.current = new Float32Array(avg);
+        return;
+      }
+      if (tries < 25) identityRefTimerRef.current = setTimeout(gather, 800);
+    };
+    gather();
+
+    identityCheckIntervalRef.current = setInterval(async () => {
+      if (!proctoringActiveRef.current || cameraLostRef.current || identityBusyRef.current) return;
+      if (!referenceDescriptorRef.current || lastFaceCountRef.current !== 1) return;
+      identityBusyRef.current = true;
+      try {
+        const d = await computeFaceDescriptor(api);
+        if (!d) return;
+        const distance = api.euclideanDistance(referenceDescriptorRef.current, d);
+        if (distance > DIFFERENT_PERSON_DISTANCE) {
+          identityStrikesRef.current += 1;
+          if (identityStrikesRef.current >= DIFFERENT_PERSON_STRIKES) handleDifferentPerson(distance);
+        } else {
+          identityStrikesRef.current = 0;
+          differentPersonIncidentRef.current = false;
+        }
+      } catch (error) {
+        console.error("FACE MATCH ERROR:", error);
+      } finally {
+        identityBusyRef.current = false;
+      }
+    }, 8000);
   };
 
   const startVoiceMonitoring = async () => {
@@ -410,6 +770,22 @@ const Sidebar = () => {
     audioSourceRef.current = null;
     audioAnalyserRef.current = null;
     audioContextRef.current = null;
+    if (objectCheckIntervalRef.current) clearInterval(objectCheckIntervalRef.current);
+    if (identityCheckIntervalRef.current) clearInterval(identityCheckIntervalRef.current);
+    if (identityRefTimerRef.current) clearTimeout(identityRefTimerRef.current);
+    objectCheckIntervalRef.current = null;
+    identityCheckIntervalRef.current = null;
+    identityRefTimerRef.current = null;
+    referenceDescriptorRef.current = null;
+    identityBusyRef.current = false;
+    identityStrikesRef.current = 0;
+    differentPersonIncidentRef.current = false;
+    if (objectDetectorRef.current) {
+      try { objectDetectorRef.current.close(); } catch (error) { console.error(error); }
+      objectDetectorRef.current = null;
+    }
+    forbiddenObjectCountRef.current = 0;
+    setForbiddenObjectNotice(null);
     setProctoringStatus("Stopped");
   };
 
@@ -496,6 +872,13 @@ const Sidebar = () => {
         ? crypto.randomUUID()
         : `session_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     proctoringEventCooldownRef.current = {};
+    eventPhotoCountRef.current = 0;
+    forbiddenObjectCountRef.current = 0;
+    setForbiddenObjectNotice(null);
+    referenceDescriptorRef.current = null;
+    identityStrikesRef.current = 0;
+    differentPersonIncidentRef.current = false;
+    lastFaceCountRef.current = 0;
     multiplePeopleIncidentRef.current = false;
     multiplePeopleWarningCountRef.current = 0;
     setMultiplePeopleWarningCount(0);
@@ -521,10 +904,11 @@ const Sidebar = () => {
     const detector = await initializeFaceDetection();
     if (detector) {
       faceCheckIntervalRef.current = setInterval(async () => {
-        if (!proctoringActiveRef.current || !cameraVideoRef.current) return;
+        if (!proctoringActiveRef.current || cameraLostRef.current || !cameraVideoRef.current) return;
         try {
           const result = detector.detectForVideo(cameraVideoRef.current, Date.now());
           const count = result?.detections?.length || 0;
+          lastFaceCountRef.current = count;
 
           if (count >= 2) {
             await handleMultiplePeopleDetected();
@@ -545,6 +929,9 @@ const Sidebar = () => {
     }
 
     await startVoiceMonitoring();
+
+    // Different-person, phone and book checks run in the background
+    startExtraCameraChecks().catch((error) => console.error("EXTRA CAMERA CHECKS ERROR:", error));
   };
 
   const waitForCameraReady = async (timeoutMs = 5000) => {
@@ -568,7 +955,13 @@ const Sidebar = () => {
         throw new Error("Camera access is not supported by this browser.");
       }
 
-      if (cameraStreamRef.current) return true;
+      // An old stream whose camera was unplugged is not good enough: ask again.
+      if (cameraStreamRef.current) {
+        if (isCameraTrackLive(cameraStreamRef.current)) return true;
+        cameraStreamRef.current.getTracks().forEach((track) => track.stop());
+        cameraStreamRef.current = null;
+        setCameraStream(null);
+      }
 
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
@@ -584,15 +977,7 @@ const Sidebar = () => {
       setCameraError("");
       setProctoringStatus("Camera ready");
 
-      const videoTrack = stream.getVideoTracks?.()[0];
-      if (videoTrack) {
-        videoTrack.addEventListener("ended", () => {
-          if (proctoringActiveRef.current || cameraStreamRef.current) {
-            setCameraError("Camera disconnected. Please reconnect the camera.");
-            setProctoringStatus("Camera disconnected");
-          }
-        });
-      }
+      watchCameraStream(stream);
 
       if (cameraVideoRef.current) {
         cameraVideoRef.current.srcObject = stream;
@@ -631,6 +1016,153 @@ const Sidebar = () => {
 
     if (cameraVideoRef.current) {
       cameraVideoRef.current.srcObject = null;
+    }
+  };
+
+  // ---------- Camera must stay on during the test ----------
+  const isCameraTrackLive = (stream) => {
+    const track = stream?.getVideoTracks?.()[0];
+    return !!track && track.readyState === "live" && !track.muted;
+  };
+
+  // The camera stopped while the test is running: block the test.
+  const markCameraLost = (reason, kind = "stopped") => {
+    if (!proctoringActiveRef.current) return; // only while a test is running
+    if (cameraLostRef.current) return;
+    cameraLostRef.current = true;
+    cameraLostAtRef.current = Date.now();
+    cameraLostKindRef.current = kind;
+    setCameraLostKind(kind);
+    uncoveredStrikesRef.current = 0;
+    setCameraLost(true);
+    addDeviceEvent(kind === "covered" ? "camera_covered" : "proctor_camera_stopped", reason);
+    try {
+      document.activeElement?.blur?.();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  // The camera is back: let the student continue.
+  const markCameraBack = () => {
+    if (!cameraLostRef.current) return;
+    const seconds = Math.round((Date.now() - cameraLostAtRef.current) / 1000);
+    const wasCovered = cameraLostKindRef.current === "covered";
+    cameraLostRef.current = false;
+    coveredStrikesRef.current = 0;
+    uncoveredStrikesRef.current = 0;
+    setCameraLost(false);
+    addDeviceEvent(
+      wasCovered ? "camera_uncovered" : "proctor_camera_restored",
+      wasCovered
+        ? `Camera was covered for ${seconds} seconds`
+        : `Camera was off for ${seconds} seconds`,
+    );
+  };
+
+  const watchCameraStream = (stream) => {
+    const track = stream?.getVideoTracks?.()[0];
+    if (!track) return;
+
+    track.addEventListener("ended", () => {
+      if (proctoringActiveRef.current) {
+        markCameraLost("Camera was unplugged or turned off");
+      } else if (cameraStreamRef.current) {
+        setCameraError("Camera disconnected. Please reconnect the camera.");
+        setProctoringStatus("Camera disconnected");
+      }
+    });
+    track.addEventListener("mute", () => markCameraLost("Camera stopped sending video"));
+    track.addEventListener("unmute", () => {
+      if (isCameraTrackLive(stream)) markCameraBack();
+    });
+  };
+
+  // Looks at the live picture: is it (almost) completely black?
+  // That happens when the lens is covered or the camera shutter is closed.
+  const measureCameraFrame = () => {
+    const video = cameraVideoRef.current;
+    if (!video || !video.videoWidth || video.readyState < 2) return null;
+    try {
+      let canvas = frameCanvasRef.current;
+      if (!canvas) {
+        canvas = document.createElement("canvas");
+        canvas.width = 32;
+        canvas.height = 24;
+        frameCanvasRef.current = canvas;
+      }
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(video, 0, 0, 32, 24);
+      const data = ctx.getImageData(0, 0, 32, 24).data;
+      const pixels = data.length / 4;
+      let sum = 0;
+      let sumSquares = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const light = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        sum += light;
+        sumSquares += light * light;
+      }
+      const mean = sum / pixels;
+      const std = Math.sqrt(Math.max(0, sumSquares / pixels - mean * mean));
+      return { mean, std };
+    } catch {
+      return null;
+    }
+  };
+
+  // Student pressed "Try camera again" (or the camera has to be restarted)
+  const retryCamera = async () => {
+    if (cameraLostKindRef.current === "covered") {
+      const m = measureCameraFrame();
+      if (m && (m.mean >= 15 || m.std >= 8)) markCameraBack();
+      return;
+    }
+    await restartCameraAfterLoss();
+  };
+
+  // Try to switch the camera on again (runs by itself every 3 seconds while
+  // the test is blocked, and also from the "Try camera again" button).
+  const restartCameraAfterLoss = async () => {
+    if (cameraRetryingRef.current) return false;
+    cameraRetryingRef.current = true;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) return false;
+
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((track) => track.stop());
+        cameraStreamRef.current = null;
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: "user" },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+        audio: false,
+      });
+
+      cameraStreamRef.current = stream;
+      setCameraStream(stream);
+      watchCameraStream(stream);
+
+      if (cameraVideoRef.current) {
+        cameraVideoRef.current.srcObject = stream;
+        cameraVideoRef.current.muted = true;
+        cameraVideoRef.current.playsInline = true;
+        await cameraVideoRef.current.play().catch(() => {});
+      }
+
+      const ready = await waitForCameraReady(4000);
+      if (ready && isCameraTrackLive(stream)) {
+        markCameraBack();
+        return true;
+      }
+      return false;
+    } catch {
+      return false; // camera still not available
+    } finally {
+      cameraRetryingRef.current = false;
     }
   };
 
@@ -1103,8 +1635,42 @@ const Sidebar = () => {
     };
   };
 
+  // The answers sent to the server: one entry per question, in order.
+  // -1 means not attempted. The server does the marking.
+  const buildAnswersPayload = (answersObj, qs) =>
+    qs.map((_, i) => {
+      const a = answersObj[i];
+      return a === undefined || a === null ? -1 : a;
+    });
+
+  // Called with the server's reply after a successful submit: puts the correct
+  // answers into the questions so the score and the review screen work.
+  const applyAnswerReveal = (tech, level, reveal) => {
+    if (!Array.isArray(reveal)) return;
+    writeSavedReveal(tech, reveal);
+    setQuestionsData((prev) => {
+      const t = prev?.[tech];
+      const l = t?.[level];
+      if (!l) return prev;
+      return {
+        ...prev,
+        [tech]: {
+          ...t,
+          [level]: {
+            ...l,
+            questions: l.questions.map((q, i) => withReveal(q, reveal[i])),
+          },
+        },
+      };
+    });
+  };
+
   // Manage Time Up: Auto-submit quiz, calculate score, save result, and update UI state
   const handleTimeUp = async () => {
+    if (!SHOW_TIMER) return; // timer is switched off
+    // Another tab / device took over: this page must not submit.
+    if (sessionLostRef.current) return;
+
     // 🛑 Step 1: Lock Redundancy - Ensure auto-submit ek hi baar trigger ho
     if (hasAutoSubmittedRef.current) return;
     hasAutoSubmittedRef.current = true;
@@ -1163,7 +1729,9 @@ const Sidebar = () => {
 
       console.log("FINAL STUDENT DETAILS:", student);
 
-      await request("/result/save-result", "POST", {
+      const savedResult = await request("/result/save-result", "POST", {
+        answers: buildAnswersPayload(newAnswers, questions),
+        testSessionId: TEST_SESSION_ID,
         studentName: student.name,
         email: student.email,
         phone: student.phone,
@@ -1184,6 +1752,7 @@ const Sidebar = () => {
         screenViolations: screenViolationCountRef.current,
         submissionReason: "time_up",
       });
+      applyAnswerReveal(selectedTech, selectedLevel, savedResult?.answerReveal);
 
       // ✅ Step 6: Final UI State Update
       setIsSubmitted(true);
@@ -1450,7 +2019,38 @@ const Sidebar = () => {
       return;
     }
 
+    // The camera must still be on right before the test opens.
+    if (!isCameraTrackLive(cameraStreamRef.current)) {
+      setShowStartLoading(false);
+      stopCamera();
+      setCameraError(
+        "Your camera is off. Please turn it on and click Ready to Start again."
+      );
+      return;
+    }
+
     testGraceUntilRef.current = Date.now() + 2500;
+    cameraLostRef.current = false;
+    setCameraLost(false);
+    clearFocusLog();
+    clearDeviceLog();
+    // A new attempt: hide the correct answers again.
+    clearSavedReveal(selectedTech);
+    setQuestionsData((prev) => {
+      const t = prev?.[selectedTech];
+      const l = t?.[selectedLevel];
+      if (!l) return prev;
+      return {
+        ...prev,
+        [selectedTech]: {
+          ...t,
+          [selectedLevel]: { ...l, questions: l.questions.map(withoutReveal) },
+        },
+      };
+    });
+    freshStartRef.current = true; // tells the server this is a new attempt
+    sessionLostRef.current = false;
+    setSessionLost(false);
     const started = startQuizNow(); // sets isQuizStarted straight away
     setShowStartLoading(false);
     await started;
@@ -1467,7 +2067,7 @@ const Sidebar = () => {
   useEffect(() => {
     const loadQuizzes = async () => {
       try {
-        const data = await request("/admin/quizzes");
+        const data = await request("/admin/quizzes/student");
 
         console.log("REAL DB:", data);
 
@@ -1580,6 +2180,17 @@ const Sidebar = () => {
               : [],
             timeLimit: q.timeLimit,
           };
+        });
+
+        // If this student already submitted, bring back the correct answers
+        // the server sent after the submit (for the review screen).
+        const savedReveals = readSavedReveals();
+        Object.keys(formatted).forEach((t) => {
+          const r = savedReveals[t];
+          const lvl = formatted[t].default;
+          if (Array.isArray(r) && lvl && r.length === lvl.questions.length) {
+            lvl.questions = lvl.questions.map((q, i) => withReveal(q, r[i]));
+          }
         });
 
         setQuestionsData(formatted);
@@ -2245,6 +2856,501 @@ const Sidebar = () => {
   };
   // if (isSubmitted) return null;
 
+  // While the test runs: check the camera every 2 seconds (backup in case the
+  // browser does not send a "camera stopped" event).
+  useEffect(() => {
+    if (!isQuizStarted || isSubmitted || reviewMode) return;
+    const id = setInterval(() => {
+      if (!proctoringActiveRef.current) return;
+
+      // 1) camera unplugged / off
+      if (!cameraLostRef.current && !isCameraTrackLive(cameraStreamRef.current)) {
+        markCameraLost("Camera is not sending video");
+        return;
+      }
+
+      // 2) camera covered / shutter closed (picture is black).
+      // Not checked while this tab is hidden: the browser may freeze the picture.
+      if (document.hidden) return;
+      const m = measureCameraFrame();
+      if (!m) return;
+      const looksCovered = m.mean < 10 && m.std < 5;
+      const looksUncovered = m.mean >= 15 || m.std >= 8;
+
+      if (!cameraLostRef.current) {
+        coveredStrikesRef.current = looksCovered ? coveredStrikesRef.current + 1 : 0;
+        // 3 checks in a row (about 6 seconds) so a blink or a dark moment is ignored
+        if (coveredStrikesRef.current >= 3) {
+          markCameraLost(
+            "Camera is covered or the camera shutter is closed (picture is black)",
+            "covered",
+          );
+        }
+      } else if (cameraLostKindRef.current === "covered") {
+        uncoveredStrikesRef.current = looksUncovered ? uncoveredStrikesRef.current + 1 : 0;
+        if (uncoveredStrikesRef.current >= 2) markCameraBack();
+      }
+    }, 2000);
+    return () => clearInterval(id);
+  }, [isQuizStarted, isSubmitted, reviewMode]);
+
+  // Camera lost: keep trying to switch it on again.
+  useEffect(() => {
+    if (!cameraLost || cameraLostKind !== "stopped") return;
+    const id = setInterval(() => {
+      restartCameraAfterLoss();
+    }, 3000);
+    return () => clearInterval(id);
+  }, [cameraLost, cameraLostKind]);
+
+  // Test ended or left: forget any "camera lost" state.
+  useEffect(() => {
+    if (!isQuizStarted || isSubmitted) {
+      cameraLostRef.current = false;
+      coveredStrikesRef.current = 0;
+      uncoveredStrikesRef.current = 0;
+      setCameraLost(false);
+    }
+  }, [isQuizStarted, isSubmitted]);
+
+  // ---------- Screen & device log (extra screen, camera / mic changes) ----------
+  const deviceLogKey = () => `deviceLog:${selectedTech}:${selectedLevel}`;
+
+  const saveDeviceLog = () => {
+    try {
+      localStorage.setItem(
+        deviceLogKey(),
+        JSON.stringify({
+          events: deviceEventsRef.current,
+          extraScreenAtStart: extraScreenAtStartRef.current,
+          blockedCount: blockedCountRef.current,
+        }),
+      );
+    } catch {
+      /* storage may be blocked - the log still stays in memory */
+    }
+  };
+
+  const clearDeviceLog = () => {
+    deviceEventsRef.current = [];
+    extraScreenAtStartRef.current = null;
+    blockedCountRef.current = 0;
+    blockedTypeCountsRef.current = {};
+    setBlockedNotice("");
+    setShowExtraScreenWarning(false);
+    setDeviceWarning("");
+    try {
+      localStorage.removeItem(deviceLogKey());
+    } catch {
+      /* ignore */
+    }
+  };
+
+  // Events that also get an evidence photo from the webcam.
+  const PHOTO_EVENT_TYPES = [
+    "extra_screen_at_start",
+    "extra_screen_connected",
+    "camera_added",
+    "mic_added",
+    "speaker_added",
+    "earphone_connected",
+    "earphone_at_start",
+    "different_person",
+    "phone_detected",
+    "book_detected",
+    "gamepad_connected",
+    "copy_attempt",
+    "cut_attempt",
+    "paste_attempt",
+    "right_click",
+    "key_blocked",
+    "print_screen",
+  ];
+
+  const addDeviceEvent = (type, detail = "") => {
+    deviceEventsRef.current.push({
+      at: new Date().toISOString(),
+      type,
+      detail: String(detail || "").slice(0, 120),
+    });
+    saveDeviceLog();
+    if (PHOTO_EVENT_TYPES.includes(type)) {
+      recordProctoringEvent(type).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    if (!isQuizStarted || isSubmitted || reviewMode) return;
+
+    // Test was reloaded: continue the earlier log
+    if (deviceEventsRef.current.length === 0 && extraScreenAtStartRef.current === null) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(deviceLogKey()) || "null");
+        if (saved && Array.isArray(saved.events)) {
+          deviceEventsRef.current = saved.events;
+          extraScreenAtStartRef.current = saved.extraScreenAtStart || null;
+          blockedCountRef.current = Number(saved.blockedCount) || 0;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+
+    const cleanups = [];
+
+    // 1) Extra screen (Chrome / Edge only). Mirrored screens cannot be seen.
+    const scr = window.screen;
+    if (typeof scr?.isExtended === "boolean") {
+      let lastExtended = scr.isExtended;
+
+      if (extraScreenAtStartRef.current === null) {
+        extraScreenAtStartRef.current = lastExtended ? "yes" : "no";
+        saveDeviceLog();
+        if (lastExtended) {
+          addDeviceEvent("extra_screen_at_start", "Second screen found when the test started");
+          setShowExtraScreenWarning(true);
+        }
+      } else if (lastExtended) {
+        setShowExtraScreenWarning(true);
+      }
+
+      const onScreenChange = () => {
+        const nowExtended = scr.isExtended;
+        if (nowExtended === lastExtended) return;
+        lastExtended = nowExtended;
+        if (nowExtended) {
+          addDeviceEvent("extra_screen_connected", "Second screen connected during the test");
+          setShowExtraScreenWarning(true);
+        } else {
+          addDeviceEvent("extra_screen_removed", "Second screen removed");
+          setShowExtraScreenWarning(false);
+        }
+      };
+
+      if (scr.addEventListener) scr.addEventListener("change", onScreenChange);
+      const pollId = setInterval(onScreenChange, 5000); // backup in case the event is missed
+      cleanups.push(() => {
+        if (scr.removeEventListener) scr.removeEventListener("change", onScreenChange);
+        clearInterval(pollId);
+      });
+    } else if (extraScreenAtStartRef.current === null) {
+      extraScreenAtStartRef.current = "unknown"; // this browser cannot tell
+      saveDeviceLog();
+    }
+
+    // 2) Camera / microphone plugged in or removed
+    const media = navigator.mediaDevices;
+    if (media && media.enumerateDevices && media.addEventListener) {
+      const readDevices = async () => {
+        const list = await media.enumerateDevices();
+        const toMap = (kind) => {
+          const map = {};
+          list
+            .filter((d) => d.kind === kind)
+            .forEach((d, i) => {
+              map[d.deviceId || `${kind}-${i}`] = d.label || kind;
+            });
+          return map;
+        };
+        return {
+          cams: toMap("videoinput"),
+          mics: toMap("audioinput"),
+          spks: toMap("audiooutput"),
+        };
+      };
+
+      let known = null;
+      readDevices().then((d) => { known = d; }).catch(() => {});
+
+      const onDeviceChange = async () => {
+        try {
+          const now = await readDevices();
+          if (!known) { known = now; return; }
+          // Before the microphone is allowed, the browser hides real device ids.
+          // If our list still has those placeholder ids, just take the new list
+          // as the starting point (nothing was really plugged in).
+          const hasPlaceholderIds = (group) =>
+            Object.keys(group).some((k) => /^(videoinput|audioinput|audiooutput)-\d+$/.test(k));
+          if (
+            hasPlaceholderIds(known.cams) ||
+            hasPlaceholderIds(known.mics) ||
+            hasPlaceholderIds(known.spks || {})
+          ) {
+            known = now;
+            return;
+          }
+
+          const EARPHONE_PATTERN =
+            /bluetooth|airpods|buds|earbud|earphone|headphone|headset|hands-?free|wh-1000|wf-1000|\bpods\b/i;
+          const diff = (before, after, addedType, removedType, what) => {
+            Object.keys(after).forEach((id) => {
+              if (!(id in before)) {
+                const label = after[id];
+                if (
+                  (addedType === "mic_added" || addedType === "speaker_added") &&
+                  EARPHONE_PATTERN.test(label)
+                ) {
+                  // Earphones are not allowed. One earphone shows up as 2 devices
+                  // (speaker + mic), so it is logged only once.
+                  if (Date.now() - lastEarphoneAtRef.current > 5000) {
+                    lastEarphoneAtRef.current = Date.now();
+                    addDeviceEvent("earphone_connected", label);
+                    // Strict rule: connecting earphones counts like leaving the
+                    // test screen. 2 warnings, then the 3rd submits the test.
+                    const used = registerScreenViolation("earphone");
+                    setDeviceWarning(
+                      used >= MAX_SCREEN_VIOLATIONS
+                        ? "Earphones, headphones and headsets are not allowed. This was your last warning, so your test is being submitted."
+                        : `Earphones, headphones and headsets are not allowed during the test. Please remove them now. This is warning ${used} of ${MAX_SCREEN_VIOLATIONS - 1}; one more violation will submit your test automatically.`
+                    );
+                  }
+                  return;
+                }
+                addDeviceEvent(addedType, label);
+                setDeviceWarning(
+                  `A new ${what} was connected to this computer. Please remove it and use only this computer for the test. This has been recorded.`
+                );
+              }
+            });
+            Object.keys(before).forEach((id) => {
+              if (!(id in after)) addDeviceEvent(removedType, before[id]);
+            });
+          };
+          diff(known.cams, now.cams, "camera_added", "camera_removed", "camera");
+          diff(known.mics, now.mics, "mic_added", "mic_removed", "microphone");
+          diff(known.spks || {}, now.spks || {}, "speaker_added", "speaker_removed", "speaker or headphone");
+          known = now;
+        } catch {
+          /* ignore */
+        }
+      };
+
+      media.addEventListener("devicechange", onDeviceChange);
+      cleanups.push(() => media.removeEventListener("devicechange", onDeviceChange));
+
+      // Bluetooth earphones that were already connected when the test began.
+      // Wait a few seconds: device names are visible only after the mic is allowed.
+      const startCheckId = setTimeout(async () => {
+        try {
+          const list = await media.enumerateDevices();
+          const found = list.find(
+            (d) =>
+              (d.kind === "audiooutput" || d.kind === "audioinput") &&
+              /bluetooth|airpods|buds|earbud|hands-?free/i.test(d.label || "")
+          );
+          if (found) {
+            addDeviceEvent("earphone_at_start", found.label);
+            setDeviceWarning(
+              "Earphones or a Bluetooth headset are connected. They are not allowed during the test. Please disconnect them. This has been recorded."
+            );
+          }
+        } catch {
+          /* ignore */
+        }
+      }, 6000);
+      cleanups.push(() => clearTimeout(startCheckId));
+    }
+
+    // 3) Game controller / gamepad (browser only tells us after a button is pressed)
+    const onPadIn = (e) => {
+      addDeviceEvent("gamepad_connected", e?.gamepad?.id || "Game controller");
+      setDeviceWarning(
+        "A game controller was connected to this computer. Please remove it and use only this computer for the test. This has been recorded."
+      );
+    };
+    const onPadOut = (e) => addDeviceEvent("gamepad_removed", e?.gamepad?.id || "Game controller");
+    window.addEventListener("gamepadconnected", onPadIn);
+    window.addEventListener("gamepaddisconnected", onPadOut);
+    cleanups.push(() => {
+      window.removeEventListener("gamepadconnected", onPadIn);
+      window.removeEventListener("gamepaddisconnected", onPadOut);
+    });
+
+    return () => cleanups.forEach((fn) => fn());
+  }, [isQuizStarted, isSubmitted, reviewMode]);
+
+  // ---------- Blocked actions during the test (copy / paste / right-click / shortcut keys) ----------
+  // Every attempt is counted. The first 20 of each kind are also logged with the time.
+  const recordBlockedAction = (type, detail = "") => {
+    blockedCountRef.current += 1;
+    const seen = (blockedTypeCountsRef.current[type] || 0) + 1;
+    blockedTypeCountsRef.current[type] = seen;
+    if (seen <= 20) addDeviceEvent(type, detail);
+    else saveDeviceLog();
+
+    setBlockedNotice(
+      "Copy, paste, right-click and shortcut keys are turned off during the test. This attempt was recorded."
+    );
+    if (blockedNoticeTimerRef.current) clearTimeout(blockedNoticeTimerRef.current);
+    blockedNoticeTimerRef.current = setTimeout(() => setBlockedNotice(""), 3500);
+  };
+
+  useEffect(() => {
+    if (!isQuizStarted || isSubmitted || reviewMode) return;
+
+    // No text selection on the page (typing in the answer box still works)
+    const style = document.createElement("style");
+    style.setAttribute("data-test-lock", "true");
+    style.textContent =
+      "body.test-locked *:not(input):not(textarea){-webkit-user-select:none;user-select:none;}" +
+      "body.test-locked input,body.test-locked textarea{-webkit-user-select:text;user-select:text;}";
+    document.head.appendChild(style);
+    document.body.classList.add("test-locked");
+
+    const block = (e, type, detail) => {
+      e.preventDefault();
+      e.stopPropagation();
+      recordBlockedAction(type, detail);
+    };
+
+    const onCopy = (e) => block(e, "copy_attempt", "Copy");
+    const onCut = (e) => block(e, "cut_attempt", "Cut");
+    const onPaste = (e) => block(e, "paste_attempt", "Paste");
+    const onContextMenu = (e) => block(e, "right_click", "Right-click");
+    const onDragStart = (e) => e.preventDefault();
+
+    const onKeyDown = (e) => {
+      const key = String(e.key || "");
+      const lower = key.toLowerCase();
+      const ctrl = e.ctrlKey || e.metaKey;
+
+      // Developer tools
+      if (key === "F12") return block(e, "key_blocked", "F12");
+      if (ctrl && e.shiftKey && ["i", "j", "c"].includes(lower)) {
+        return block(e, "key_blocked", `Ctrl+Shift+${lower.toUpperCase()}`);
+      }
+      if (ctrl && lower === "u") return block(e, "key_blocked", "Ctrl+U");
+
+      // Copy / paste / cut, print, save
+      if (ctrl && ["c", "v", "x", "p", "s"].includes(lower)) {
+        // copy, cut and paste are normally caught by their own event below
+        // (so they are not counted twice); the keys are stopped here too.
+        if (["c", "v", "x"].includes(lower)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return; // the copy / cut / paste event is logged by its own handler
+        }
+        return block(e, "key_blocked", `Ctrl+${lower.toUpperCase()}`);
+      }
+    };
+
+    const onKeyUp = (e) => {
+      if (e.key === "PrintScreen") {
+        recordBlockedAction("print_screen", "PrintScreen key pressed");
+        // clears what PrintScreen copied (works in most browsers)
+        try {
+          navigator.clipboard?.writeText("");
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+
+    document.addEventListener("copy", onCopy, true);
+    document.addEventListener("cut", onCut, true);
+    document.addEventListener("paste", onPaste, true);
+    document.addEventListener("contextmenu", onContextMenu, true);
+    document.addEventListener("dragstart", onDragStart, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keyup", onKeyUp, true);
+
+    return () => {
+      document.removeEventListener("copy", onCopy, true);
+      document.removeEventListener("cut", onCut, true);
+      document.removeEventListener("paste", onPaste, true);
+      document.removeEventListener("contextmenu", onContextMenu, true);
+      document.removeEventListener("dragstart", onDragStart, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keyup", onKeyUp, true);
+      document.body.classList.remove("test-locked");
+      style.remove();
+    };
+  }, [isQuizStarted, isSubmitted, reviewMode]);
+
+  // ---------- Focus-loss log (tab switch / window blur) ----------
+  const focusLogKey = () => `focusLog:${selectedTech}:${selectedLevel}`;
+
+  const saveFocusLog = () => {
+    try {
+      localStorage.setItem(focusLogKey(), JSON.stringify(focusLossEventsRef.current));
+    } catch {
+      /* storage may be blocked - the log still stays in memory */
+    }
+  };
+
+  const clearFocusLog = () => {
+    focusLossEventsRef.current = [];
+    focusEpisodeRef.current = null;
+    try {
+      localStorage.removeItem(focusLogKey());
+    } catch {
+      /* ignore */
+    }
+  };
+
+  // The student came back (or the test ended): close the open "away" record.
+  const closeFocusEpisode = () => {
+    const ep = focusEpisodeRef.current;
+    if (!ep) return;
+    const now = Date.now();
+    ep.returnedAt = new Date(now).toISOString();
+    ep.secondsAway = Math.max(0, Math.round((now - Date.parse(ep.leftAt)) / 1000));
+    focusEpisodeRef.current = null;
+    saveFocusLog();
+  };
+
+  // The student left the tab / window: open a new "away" record.
+  // A tab switch fires BOTH blur and visibilitychange, so it is counted once.
+  const openFocusEpisode = (trigger) => {
+    if (Date.now() < testGraceUntilRef.current) return; // test is just opening
+    const ep = focusEpisodeRef.current;
+    if (ep) {
+      if (trigger === "hidden") ep.reason = "tab_switch";
+      return;
+    }
+    const entry = {
+      leftAt: new Date().toISOString(),
+      returnedAt: null,
+      secondsAway: 0,
+      // "tab_switch" = tab hidden / another tab or app in front
+      // "window_blur" = clicked another window but this tab stayed visible
+      reason: trigger === "hidden" ? "tab_switch" : "window_blur",
+    };
+    focusLossEventsRef.current.push(entry);
+    focusEpisodeRef.current = entry;
+    saveFocusLog();
+  };
+
+  useEffect(() => {
+    if (!isQuizStarted || isSubmitted || reviewMode) return;
+
+    // Test was reloaded: continue the earlier log
+    if (focusLossEventsRef.current.length === 0) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(focusLogKey()) || "[]");
+        if (Array.isArray(saved)) focusLossEventsRef.current = saved;
+      } catch {
+        /* ignore */
+      }
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) openFocusEpisode("hidden");
+      else closeFocusEpisode();
+    };
+    const onBlur = () => openFocusEpisode("blur");
+    const onFocus = () => closeFocusEpisode();
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [isQuizStarted, isSubmitted, reviewMode]);
+
   const confirmSubmit = async (submissionReason = "manual") => {
     // React passes the click event when a handler is used directly. Never allow
     // that event object to become submissionReason because it contains circular
@@ -2257,7 +3363,9 @@ const Sidebar = () => {
     // submit modal can never reopen during an automatic violation submission.
     const isScreenAutoSubmit = submissionReason === "screen_navigation";
     const isMultiplePeopleAutoSubmit = submissionReason === "multiple_people";
-    const isProctoringAutoSubmit = isScreenAutoSubmit || isMultiplePeopleAutoSubmit;
+    const isForbiddenObjectAutoSubmit = submissionReason === "forbidden_object";
+    const isProctoringAutoSubmit =
+      isScreenAutoSubmit || isMultiplePeopleAutoSubmit || isForbiddenObjectAutoSubmit;
 
     if (isProctoringAutoSubmit) {
       autoSubmissionInProgressRef.current = true;
@@ -2268,6 +3376,9 @@ const Sidebar = () => {
     }
 
     if (isSubmitted && !isProctoringAutoSubmit) return;
+
+    // Another tab / device took over: this page must not submit.
+    if (sessionLostRef.current) return;
 
     // 🛑 Step 1: Security Guard - Agar user login nahi hai toh hit nahi hone dena
     if (!isSignedIn) {
@@ -2336,8 +3447,26 @@ const Sidebar = () => {
         return;
       }
 
+      // Close any open "away" record and prepare the focus-loss log
+      closeFocusEpisode();
+      const focusEvents = focusLossEventsRef.current.slice(0, 200).map((e) => ({
+        leftAt: e.leftAt,
+        returnedAt: e.returnedAt,
+        secondsAway: e.secondsAway || 0,
+        reason: e.reason,
+      }));
+
       // 🚀 Step 6: Backend Call
-      await request("/result/save-result", "POST", {
+      const savedResult = await request("/result/save-result", "POST", {
+        answers: buildAnswersPayload(newAnswers, questions),
+        testSessionId: TEST_SESSION_ID,
+        focusLossCount: focusLossEventsRef.current.length,
+        focusLossSeconds: focusEvents.reduce((t, e) => t + (e.secondsAway || 0), 0),
+        focusLossEvents: focusEvents,
+        extraScreenAtStart: extraScreenAtStartRef.current || "unknown",
+        deviceEventCount: deviceEventsRef.current.length,
+        blockedActionCount: blockedCountRef.current,
+        deviceEvents: deviceEventsRef.current.slice(0, 200),
         studentName: student.name,
         email: student.email,
         phone: student.phone,
@@ -2358,6 +3487,10 @@ const Sidebar = () => {
         screenViolations: screenViolationCountRef.current,
         submissionReason,
       });
+
+      applyAnswerReveal(selectedTech, selectedLevel, savedResult?.answerReveal);
+      clearFocusLog(); // saved on the server now
+      clearDeviceLog();
 
       // ✅ Step 7: UI Update - Quiz state ko results screen par le jao
       setUserAnswers(newAnswers); // Final marked answers set karo
@@ -2406,6 +3539,51 @@ const Sidebar = () => {
   // Keep the newest confirmSubmit available to the event listeners below.
   confirmSubmitRef.current = confirmSubmit;
 
+  // ---------------------------------------------------------------
+  // ONE TEST SESSION PER STUDENT
+  // The newest tab / device becomes the active one. The older one is
+  // stopped by the screen "Test is open somewhere else".
+  // ---------------------------------------------------------------
+  const claimTestSession = async () => {
+    try {
+      const fresh = freshStartRef.current;
+      freshStartRef.current = false;
+      await request("/result/session/claim", "POST", {
+        sessionId: TEST_SESSION_ID,
+        grade: selectedTech,
+        fresh,
+      });
+      sessionLostRef.current = false;
+      setSessionLost(false);
+    } catch (err) {
+      // No internet or server problem: do not stop the test because of this.
+      console.log("SESSION CLAIM ERROR:", err);
+    }
+  };
+
+  useEffect(() => {
+    if (!isQuizStarted || isSubmitted || reviewMode) return;
+
+    claimTestSession();
+
+    const id = setInterval(async () => {
+      try {
+        const r = await request("/result/session/heartbeat", "POST", {
+          sessionId: TEST_SESSION_ID,
+          grade: selectedTech,
+        });
+        if (r && r.active === false) {
+          sessionLostRef.current = true;
+          setSessionLost(true);
+        }
+      } catch {
+        /* a failed check never stops the test */
+      }
+    }, 15000);
+
+    return () => clearInterval(id);
+  }, [isQuizStarted, isSubmitted, reviewMode]);
+
   // Counts one screen violation (tab switch, window switch or leaving full
   // screen). The first 2 warn, the 3rd automatically submits the test.
   const registerScreenViolation = (source) => {
@@ -2428,6 +3606,13 @@ const Sidebar = () => {
 
     // Save the latest progress immediately.
     saveTimerState();
+
+    // Evidence photo of this violation (taken before an automatic submit can
+    // switch the camera off). The photo is never waited for.
+    if (proctoringActiveRef.current && eventPhotoCountRef.current < MAX_EVENT_PHOTOS) {
+      eventPhotoCountRef.current += 1;
+      captureProctoringSnapshot("screen_violation").catch(() => {});
+    }
 
     if (nextCount >= MAX_SCREEN_VIOLATIONS) {
       hasAutoSubmittedRef.current = true;
@@ -2835,11 +4020,17 @@ const Sidebar = () => {
       {
         title: "About the test",
         items: [
-          `This test has ${totalQuestions} questions and a time limit of ${minutes} minutes.`,
-          "The timer starts when your test opens, after the loading screen. It cannot be paused.",
+          SHOW_TIMER
+            ? `This test has ${totalQuestions} questions and a time limit of ${minutes} minutes.`
+            : `This test has ${totalQuestions} questions.`,
+          ...(SHOW_TIMER
+            ? ["The timer starts when your test opens, after the loading screen. It cannot be paused."]
+            : []),
           "You can move between questions using the Question Palette, or the Previous and Next buttons. You can change an answer any time before you submit.",
           "Your answers are saved automatically.",
-          "When the time is over, your test is submitted automatically. If you finish early, click Submit.",
+          SHOW_TIMER
+            ? "When the time is over, your test is submitted automatically. If you finish early, click Submit."
+            : "When you finish all the questions, click Submit.",
         ],
       },
       {
@@ -2866,7 +4057,7 @@ const Sidebar = () => {
       <InstructionsScreen
         groupName={groupName}
         questionCount={totalQuestions}
-        timeMinutes={minutes}
+        timeMinutes={SHOW_TIMER ? minutes : null}
         instructionGroups={instructionGroups}
         previousAnswered={getProgressForTechLevel(selectedTech, selectedLevel).answered}
         consent={proctoringConsent}
@@ -3749,7 +4940,7 @@ const Sidebar = () => {
                           </h1>
                         </div>
 
-                        {/* Running timer (green) */}
+                        {SHOW_TIMER && (
                         <div
                           className="flex items-center gap-3 rounded-2xl px-5 py-3 shadow-md"
                           style={{
@@ -3771,6 +4962,7 @@ const Sidebar = () => {
                             </p>
                           </div>
                         </div>
+                        )}
                       </div>
 
                       {/* Progress */}
@@ -3795,7 +4987,7 @@ const Sidebar = () => {
                 })()}
 
                 {/* Time warning */}
-                {!isSubmitted && !reviewMode && timeLeft < 60 && (
+                {SHOW_TIMER && !isSubmitted && !reviewMode && timeLeft < 60 && (
                   <div className={sidebarStyles.timeWarning}>
                     <AlertCircle
                       size={16}
@@ -4332,6 +5524,132 @@ const Sidebar = () => {
                 {isStartingTest ? "Starting..." : "Start Quiz"}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {sessionLost && isQuizStarted && !isSubmitted && (
+        <div className="fixed inset-0 z-[10100] flex items-center justify-center bg-slate-900 p-6">
+          <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-2xl">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-amber-100">
+              <AlertCircle size={32} className="text-amber-600" />
+            </div>
+            <h2 className="mb-2 text-2xl font-bold text-gray-900">
+              Test is open somewhere else
+            </h2>
+            <p className="text-sm leading-6 text-gray-600">
+              This test was opened in another tab or on another device, so it
+              has stopped here. Your answers are saved. Please continue in the
+              other place, or close it and continue here. This has been
+              recorded.
+            </p>
+            <button
+              type="button"
+              autoFocus
+              onClick={claimTestSession}
+              className="mt-6 w-full rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white hover:bg-indigo-700"
+            >
+              Continue the test here
+            </button>
+          </div>
+        </div>
+      )}
+
+      {forbiddenObjectNotice && isQuizStarted && !isSubmitted && (
+        <div className="fixed inset-0 z-[10095] flex items-center justify-center bg-slate-900/90 p-6">
+          <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-2xl">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-orange-100">
+              <AlertCircle size={32} className="text-orange-600" />
+            </div>
+            <h2 className="mb-2 text-2xl font-bold text-gray-900">
+              {forbiddenObjectNotice.final ? "Test is being submitted" : "Warning: test paused"}
+            </h2>
+            <p className="text-sm leading-6 text-gray-600">{forbiddenObjectNotice.text}</p>
+            {!forbiddenObjectNotice.final && (
+              <button
+                type="button"
+                autoFocus
+                onClick={acknowledgeForbiddenObject}
+                className="mt-6 w-full rounded-xl bg-green-600 px-5 py-3 text-sm font-bold text-white hover:bg-green-700"
+              >
+                OK
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {cameraLost && isQuizStarted && !isSubmitted && (
+        <div className="fixed inset-0 z-[10090] flex items-center justify-center bg-slate-900 p-6">
+          <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-2xl">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-red-100">
+              <VideoOff size={32} className="text-red-600" />
+            </div>
+            <h2 className="mb-2 text-2xl font-bold text-gray-900">
+              {cameraLostKind === "covered"
+                ? "Test paused: camera is covered"
+                : "Test paused: camera is off"}
+            </h2>
+            <p className="text-sm leading-6 text-gray-600">
+              {cameraLostKind === "covered"
+                ? "Your camera picture is black. Please open the camera shutter or remove whatever is covering the camera, and make sure your face is clearly visible."
+                : "Your camera has stopped working. Plug it back in or turn it on."}{" "}
+              The test will open again by itself when the camera is back.
+              Your answers are saved. The timer keeps running.
+            </p>
+            <button
+              type="button"
+              autoFocus
+              onClick={retryCamera}
+              className="mt-6 w-full rounded-xl bg-green-600 px-5 py-3 text-sm font-bold text-white hover:bg-green-700"
+            >
+              Try camera again
+            </button>
+          </div>
+        </div>
+      )}
+
+      {blockedNotice && isQuizStarted && !isSubmitted && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[10075] flex justify-center px-4">
+          <div className="max-w-xl rounded-xl bg-slate-900 px-5 py-3 text-sm font-medium text-white shadow-xl">
+            {blockedNotice}
+          </div>
+        </div>
+      )}
+
+      {showExtraScreenWarning && isQuizStarted && !isSubmitted && (
+        <div className="fixed inset-x-0 top-0 z-[10070] flex justify-center p-3">
+          <div className="flex w-full max-w-2xl items-start gap-3 rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 shadow-lg">
+            <AlertCircle className="mt-0.5 shrink-0 text-orange-600" size={20} />
+            <p className="flex-1 text-sm font-medium text-orange-800">
+              A second screen or display was detected. Please disconnect it
+              and use only this screen for the test. This has been recorded.
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowExtraScreenWarning(false)}
+              className="rounded px-2 text-orange-700 hover:bg-orange-100"
+              aria-label="Close"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {deviceWarning && isQuizStarted && !isSubmitted && (
+        <div className="fixed inset-x-0 top-20 z-[10070] flex justify-center p-3">
+          <div className="flex w-full max-w-2xl items-start gap-3 rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 shadow-lg">
+            <AlertCircle className="mt-0.5 shrink-0 text-orange-600" size={20} />
+            <p className="flex-1 text-sm font-medium text-orange-800">{deviceWarning}</p>
+            <button
+              type="button"
+              onClick={() => setDeviceWarning("")}
+              className="rounded px-2 text-orange-700 hover:bg-orange-100"
+              aria-label="Close"
+            >
+              ✕
+            </button>
           </div>
         </div>
       )}

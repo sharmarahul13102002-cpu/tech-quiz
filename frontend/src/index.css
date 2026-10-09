@@ -1,1 +1,89 @@
 @import "tailwindcss";
+
+
+@theme {
+  --font-sans: "Quicksand", system-ui, sans-serif;
+  --font-serif: "Quicksand", system-ui, sans-serif;
+
+  --color-indigo-50: #fdf1ea;
+  --color-indigo-100: #fbdfd0;
+  --color-indigo-200: #f7c2a8;
+  --color-indigo-300: #f2a07a;
+  --color-indigo-400: #ec7f4d;
+  --color-indigo-500: #e3642a;
+  --color-indigo-600: #e3642a;
+  --color-indigo-700: #b44e1f;
+  --color-indigo-800: #8f3d18;
+  --color-indigo-900: #6b2e12;
+
+  --color-slate-50: #f6f7fb;
+  --color-slate-100: #eeeeee;
+  --color-slate-200: #dfe2ee;
+  --color-slate-300: #c9cde0;
+  --color-slate-400: #9aa0bb;
+  --color-slate-500: #5d6485;
+  --color-slate-600: #4a5173;
+  --color-slate-700: #343b5c;
+  --color-slate-800: #1c2340;
+  --color-slate-900: #1c2340;
+  --color-slate-950: #12172b;
+
+  --color-gray-50: #f6f7fb;
+  --color-gray-100: #eeeeee;
+  --color-gray-200: #dfe2ee;
+  --color-gray-300: #c9cde0;
+  --color-gray-400: #9aa0bb;
+  --color-gray-500: #5d6485;
+  --color-gray-600: #4a5173;
+  --color-gray-700: #343b5c;
+  --color-gray-800: #1c2340;
+  --color-gray-900: #1c2340;
+  --color-gray-950: #12172b;
+
+  --color-blue-500: #6990f7;
+  --color-blue-600: #5578dd;
+  --color-blue-700: #4260c0;
+
+  --color-green-500: #4aa57a;
+  --color-green-600: #3d8c68;
+  --color-green-700: #317354;
+  --color-emerald-500: #4aa57a;
+  --color-emerald-600: #3d8c68;
+  --color-emerald-700: #317354;
+
+  --color-yellow-400: #f0b84a;
+  --color-yellow-500: #e0a52f;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  font-family: "Quicksand", system-ui, sans-serif;
+  font-weight: 500;
+  line-height: 1.6;
+  color: #1c2340;
+  background: #fff radial-gradient(#d9dce6 1.2px, transparent 1.2px) 0 0 / 22px 22px;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-family: "Quicksand", system-ui, sans-serif;
+  font-weight: 700;
+}
+
+/* Some pages had their own font inside the code (Georgia / Segoe UI).
+   This makes every page use Quicksand. */
+body, body *:not(svg):not(svg *) {
+  font-family: "Quicksand", system-ui, sans-serif !important;
+}
+
+button, input, select, textarea {
+  font-family: "Quicksand", system-ui, sans-serif;
+}
+
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 3px solid #6990f7;
+  outline-offset: 2px;
+}
