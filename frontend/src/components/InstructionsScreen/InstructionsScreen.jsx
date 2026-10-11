@@ -8,7 +8,7 @@ const ORANGE_DARK = "#C2410C";
 
 function StatTile({ icon: Icon, label, value }) {
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-orange-100 bg-orange-50/60 px-4 py-3">
+    <div className="flex items-center gap-3 rounded-xl border border-orange-100 bg-orange-50/60 px-4 py-2">
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-orange-100">
         <Icon size={20} style={{ color: ORANGE_DARK }} />
       </div>
@@ -40,19 +40,19 @@ export default function InstructionsScreen({
       style={{ backgroundColor: "#FFF6EE", fontFamily: "Segoe UI, Arial, Helvetica, sans-serif" }}
     >
       {/* scrolling content */}
-      <div className="flex-1 px-4 py-8 sm:py-10">
-        <div className="mx-auto w-full max-w-3xl rounded-2xl border border-orange-100 bg-white p-6 shadow-lg sm:p-9">
+      <div className="flex-1 px-4 py-4">
+        <div className="mx-auto w-full max-w-5xl rounded-2xl border border-orange-100 bg-white p-5 shadow-lg sm:px-8 sm:py-6">
           {/* heading */}
           <div className="text-center">
-            <h1 className="text-3xl font-bold" style={{ color: ORANGE_DARK }}>
+            <h1 className="text-2xl font-bold sm:text-3xl" style={{ color: ORANGE_DARK }}>
               Ready to Start?
             </h1>
-            <p className="mt-1 text-base text-gray-600">Please read the instructions carefully</p>
-            <div className="mx-auto mt-4 h-0.5 w-14" style={{ backgroundColor: ORANGE }} />
+            <p className="text-sm text-gray-600">Please read the instructions carefully</p>
+            <div className="mx-auto mt-2 h-0.5 w-14" style={{ backgroundColor: ORANGE }} />
           </div>
 
           {/* test details */}
-          <div className={`mt-7 grid gap-3 ${timeMinutes ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+          <div className={`mt-4 grid gap-3 ${timeMinutes ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
             <StatTile icon={Users} label="Class Group" value={groupName} />
             <StatTile icon={HelpCircle} label="Questions" value={questionCount} />
             {timeMinutes ? (
@@ -61,11 +61,11 @@ export default function InstructionsScreen({
           </div>
 
           {/* instructions */}
-          <div className="mt-8 space-y-7">
+          <div className="mt-5 md:columns-2 md:gap-10">
             {instructionGroups.map((group) => (
-              <section key={group.title}>
+              <section key={group.title} className="mb-4 break-inside-avoid">
                 <h2
-                  className="mb-3 border-l-4 pl-3 text-base font-bold"
+                  className="mb-2 border-l-4 pl-3 text-base font-bold"
                   style={{
                     borderColor: group.danger ? "#DC2626" : ORANGE,
                     color: group.danger ? "#B91C1C" : ORANGE_DARK,
@@ -73,9 +73,9 @@ export default function InstructionsScreen({
                 >
                   {group.title}
                 </h2>
-                <ul className="space-y-2.5">
+                <ul className="space-y-1.5">
                   {group.items.map((text, idx) => (
-                    <li key={idx} className="flex items-start gap-3 text-[15px] leading-6 text-gray-700">
+                    <li key={idx} className="flex items-start gap-3 text-sm leading-5 text-gray-700">
                       <CheckCircle
                         size={18}
                         className="mt-0.5 shrink-0"
@@ -90,13 +90,13 @@ export default function InstructionsScreen({
           </div>
 
           {previousAnswered > 0 && (
-            <p className="mt-7 rounded-lg border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-orange-800">
+            <p className="mt-3 rounded-lg border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-orange-800">
               You have previously answered {previousAnswered} questions. Starting fresh will reset
               your progress.
             </p>
           )}
 
-          <div className="mt-6 text-center">
+          <div className="mt-2 text-center">
             <button
               type="button"
               onClick={onChangeGroup}
@@ -110,7 +110,7 @@ export default function InstructionsScreen({
 
       {/* bottom bar: always visible */}
       <div className="sticky bottom-0 z-30 border-t border-orange-200 bg-white/95 shadow-[0_-4px_16px_rgba(154,52,18,0.08)] backdrop-blur">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
             <label className="flex cursor-pointer items-start gap-3">
               <input

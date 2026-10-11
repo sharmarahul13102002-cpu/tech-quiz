@@ -14,12 +14,12 @@ const ORANGE = "#EA580C";
 const ORANGE_DARK = "#C2410C";
 
 const inputBase =
-  "w-full rounded-lg border bg-white px-4 py-3 text-[15px] text-gray-800 placeholder-gray-400 outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-200";
+  "w-full rounded-lg border bg-white px-4 py-2 text-[15px] text-gray-800 placeholder-gray-400 outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-200";
 
 function Field({ icon: Icon, label, error, children }) {
   return (
-    <div className="mt-5">
-      <label className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-800">
+    <div className="mt-3">
+      <label className="mb-1 flex items-center gap-2 text-sm font-semibold text-gray-800">
         <Icon size={16} className="text-gray-700" />
         {label}
       </label>
@@ -82,7 +82,7 @@ export default function DetailsScreen({
       </aside>
 
       {/* MAIN */}
-      <main className="relative flex flex-1 items-center justify-center px-4 py-10">
+      <main className="relative flex flex-1 items-center justify-center px-4 py-4">
         {/* maths doodles (right side, big screens only) */}
         <svg
           className="pointer-events-none absolute right-6 top-6 hidden h-[560px] w-[260px] xl:block"
@@ -113,19 +113,19 @@ export default function DetailsScreen({
           onSubmit={onSubmit}
           noValidate
           autoComplete="off"
-          className="relative z-10 w-full max-w-[600px] rounded-2xl border border-orange-100 bg-white p-6 shadow-lg sm:p-9"
+          className="relative z-10 w-full max-w-[600px] rounded-2xl border border-orange-100 bg-white p-5 shadow-lg sm:px-8 sm:py-6"
         >
           {/* heading */}
           <div className="flex items-center gap-4">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-orange-100">
-              <User size={30} style={{ color: ORANGE_DARK }} />
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-orange-100">
+              <User size={24} style={{ color: ORANGE_DARK }} />
             </div>
-            <div className="h-12 w-0.5 shrink-0" style={{ backgroundColor: ORANGE }} />
+            <div className="h-9 w-0.5 shrink-0" style={{ backgroundColor: ORANGE }} />
             <div>
-              <h1 className="text-2xl font-bold sm:text-3xl" style={{ color: ORANGE_DARK }}>
+              <h1 className="text-xl font-bold sm:text-2xl" style={{ color: ORANGE_DARK }}>
                 Let’s Get Started
               </h1>
-              <p className="mt-1 text-sm text-gray-600">
+              <p className="text-sm text-gray-600">
                 Fill in your details and choose your class group to begin.
               </p>
             </div>
@@ -168,7 +168,7 @@ export default function DetailsScreen({
           </Field>
 
           <Field icon={Users} label="Choose your class group" error={entryErrors.group}>
-            <div className="space-y-2.5" role="radiogroup" aria-label="Class group">
+            <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Class group">
               {groupOptions.map((g) => {
                 const selected = entryForm.group === g.id;
                 return (
@@ -178,7 +178,7 @@ export default function DetailsScreen({
                     role="radio"
                     aria-checked={selected}
                     onClick={() => setValue("group", g.id)}
-                    className={`flex w-full items-center justify-between rounded-lg border px-4 py-3 text-left transition ${
+                    className={`flex w-full flex-col items-start justify-center gap-0.5 rounded-lg border px-3 py-2 text-left transition ${
                       selected
                         ? "border-orange-500 bg-orange-50 ring-2 ring-orange-200"
                         : entryErrors.group
@@ -186,7 +186,7 @@ export default function DetailsScreen({
                           : "border-gray-300 bg-white hover:border-orange-300"
                     }`}
                   >
-                    <span className="flex items-center gap-3">
+                    <span className="flex items-center gap-2">
                       <span
                         className="flex h-5 w-5 items-center justify-center rounded-full border-2"
                         style={{ borderColor: selected ? ORANGE : "#9CA3AF" }}
@@ -201,8 +201,8 @@ export default function DetailsScreen({
                       <span className="text-[15px] font-medium text-gray-800">{g.name}</span>
                     </span>
                     {g.available && g.questions ? (
-                      <span className="text-xs text-gray-500">
-                        {g.questions} Qs • {g.time}
+                      <span className="pl-7 text-xs text-gray-500">
+                        {g.questions} Qs
                       </span>
                     ) : null}
                   </button>
@@ -213,7 +213,7 @@ export default function DetailsScreen({
 
           <button
             type="submit"
-            className="mt-7 flex w-full items-center justify-center gap-2 rounded-lg px-4 py-3.5 text-base font-semibold text-white shadow-md transition"
+            className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg px-4 py-3 text-base font-semibold text-white shadow-md transition"
             style={{ backgroundColor: ORANGE }}
             onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = ORANGE_DARK)}
             onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = ORANGE)}
