@@ -104,12 +104,27 @@ const ALLOW_RETAKE_FOR_TESTING = import.meta.env.VITE_ALLOW_RETAKE === "true";
 // The server marks the test. After the student submits, the server sends the
 // correct answers back and they are kept here only for the review screen.
 // ---------------------------------------------------------------
-// A random id for THIS page load. The server uses it to know which tab / device
+// A random id for THIS browser tab. The server uses it to know which tab / device
 // is the active one when the student has the test open in more than one place.
-const TEST_SESSION_ID =
+// It is kept in sessionStorage so a refresh of the SAME tab keeps the same id
+// (the student is not locked out of their own test), while a NEW tab gets a
+// new id and is refused while the first tab is still open.
+const makeTestSessionId = () =>
   typeof crypto !== "undefined" && crypto.randomUUID
     ? crypto.randomUUID()
     : String(Date.now()) + Math.random().toString(36).slice(2);
+
+const TEST_SESSION_ID = (() => {
+  try {
+    const saved = sessionStorage.getItem("techTestTabId");
+    if (saved) return saved;
+    const fresh = makeTestSessionId();
+    sessionStorage.setItem("techTestTabId", fresh);
+    return fresh;
+  } catch {
+    return makeTestSessionId();
+  }
+})();
 
 const REVEAL_KEY = "techAnswerRevealV1";
 
@@ -3874,18 +3889,25 @@ const Sidebar = () => {
 
   // ---------------------------------------------------------------
   // ONE TEST SESSION PER STUDENT
-  // The newest tab / device becomes the active one. The older one is
-  // stopped by the screen "Test is open somewhere else".
+  // The FIRST tab / device keeps the test. A second tab / device is stopped by
+  // the screen "Test is already open somewhere else".
   // ---------------------------------------------------------------
   const claimTestSession = async () => {
     try {
       const fresh = freshStartRef.current;
       freshStartRef.current = false;
-      await request("/result/session/claim", "POST", {
+      const r = await request("/result/session/claim", "POST", {
         sessionId: TEST_SESSION_ID,
         grade: selectedTech,
         fresh,
       });
+      if (r && r.active === false) {
+        // The test is already open in another tab / device: this one stays blocked.
+        freshStartRef.current = fresh || freshStartRef.current;
+        sessionLostRef.current = true;
+        setSessionLost(true);
+        return;
+      }
       sessionLostRef.current = false;
       setSessionLost(false);
     } catch (err) {
@@ -5870,13 +5892,13 @@ const Sidebar = () => {
               <AlertCircle size={32} className="text-amber-600" />
             </div>
             <h2 className="mb-2 text-2xl font-bold text-gray-900">
-              Test is open somewhere else
+              Test is already open somewhere else
             </h2>
             <p className="text-sm leading-6 text-gray-600">
-              This test was opened in another tab or on another device, so it
-              has stopped here. Your answers are saved. Please continue in the
-              other place, or close it and continue here. This has been
-              recorded.
+              This test is already running in another tab or on another
+              device, so it cannot be opened here. Please go back to that tab
+              and continue there. If you have closed it, wait about a minute
+              and press the button below. This has been recorded.
             </p>
             <button
               type="button"
@@ -5884,7 +5906,7 @@ const Sidebar = () => {
               onClick={claimTestSession}
               className="mt-6 w-full rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white hover:bg-indigo-700"
             >
-              Continue the test here
+              Try again
             </button>
           </div>
         </div>

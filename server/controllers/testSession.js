@@ -10,7 +10,11 @@ const cleanId = (value) => String(value || "").trim().slice(0, 100);
 // ==========================================
 // CLAIM THE TEST SESSION
 // Called when a test starts or is resumed.
-// The newest page always becomes the active one.
+// The FIRST tab / device keeps the test. If the student opens the test in a
+// second tab or device while the first one is still alive, the second one
+// is refused (active: false, blocked: true) and nothing changes for the first.
+// If the first one has been silent for 45 seconds it is treated as closed,
+// and the new page can take the test.
 // ==========================================
 export const claimTestSession = async (req, res) => {
     try {
@@ -40,9 +44,18 @@ export const claimTestSession = async (req, res) => {
 
         let takeovers = existing ? existing.takeovers : 0;
 
+        // The first page is still alive: refuse the second one.
+        // The counter "Opened in Another Tab / Device" goes up by one.
+        if (takeover) {
+            await TestSession.updateOne(
+                { clerkId: userId, sessionId: existing.sessionId },
+                { $inc: { takeovers: 1 } }
+            );
+            return res.status(200).json({ active: false, blocked: true });
+        }
+
         // A brand new attempt starts the count from zero
-        if (fresh && !takeover) takeovers = 0;
-        if (takeover) takeovers += 1;
+        if (fresh) takeovers = 0;
 
         await TestSession.findOneAndUpdate(
             { clerkId: userId },
@@ -56,7 +69,7 @@ export const claimTestSession = async (req, res) => {
             { upsert: true, new: true, setDefaultsOnInsert: true }
         );
 
-        return res.status(200).json({ active: true, takeover });
+        return res.status(200).json({ active: true, blocked: false });
     } catch (err) {
         console.log("CLAIM TEST SESSION ERROR:", err);
         return res.status(500).json({ message: "Could not start test session" });
