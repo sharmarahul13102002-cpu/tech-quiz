@@ -322,6 +322,7 @@ const Sidebar = () => {
   const lastFaceCountRef = useRef(0);
   // No person in the camera: test is paused after 4 seconds.
   // 1st and 2nd time = paused until the student is back, 3rd time = auto-submit.
+  const lastCountLogRef = useRef("");
   const personMultipleRef = useRef(false);
   const personStreakRef = useRef(0);
   const singlePersonStreakRef = useRef(0);
@@ -909,12 +910,12 @@ const Sidebar = () => {
   };
 
   const handleMultiplePeopleDetected = async () => {
+    // Only refs are used here. This function is started once at the beginning
+    // of the test, so state values like isQuizStarted would be old (false).
     if (
       !proctoringActiveRef.current ||
-      !isQuizStarted ||
-      isSubmitted ||
-      reviewMode ||
       hasAutoSubmittedRef.current ||
+      autoSubmissionInProgressRef.current ||
       multiplePeopleIncidentRef.current
     ) {
       return;
@@ -965,8 +966,8 @@ const Sidebar = () => {
     // Give the student a moment to see the final warning before submission.
     await new Promise((resolve) => setTimeout(resolve, 1500));
 
-    if (proctoringWarningStillActive()) {
-      await confirmSubmit("multiple_people");
+    if (confirmSubmitRef.current) {
+      await confirmSubmitRef.current("multiple_people");
     }
   };
 
@@ -1049,6 +1050,18 @@ const Sidebar = () => {
             (d) => faceScore(d) >= 0.5 && faceSize(d) >= videoWidth * 0.06
           ).length;
           lastFaceCountRef.current = count;
+
+          // Console help: shows when the number of faces / people changes.
+          const countKey = `${allFaces.length}-${count}-${looseCount}-${personStreakRef.current}`;
+          if (countKey !== lastCountLogRef.current) {
+            lastCountLogRef.current = countKey;
+            console.log("PROCTOR CHECK", {
+              facesSeen: allFaces.length,
+              realFaces: count,
+              looseFaces: looseCount,
+              peopleStreak: personStreakRef.current,
+            });
+          }
 
           // A covered camera is handled by the "camera covered" check, so it is
           // not counted here as "no person".
@@ -3467,10 +3480,34 @@ const Sidebar = () => {
     const onContextMenu = (e) => block(e, "right_click", "Right-click");
     const onDragStart = (e) => e.preventDefault();
 
+    const isWindows = /win/i.test(navigator.platform || "");
+    let winDownAt = 0;
+    let winBlurSeenAt = 0;
+    const onWindowBlur = () => {
+      winBlurSeenAt = Date.now();
+    };
+    window.addEventListener("blur", onWindowBlur);
+
     const onKeyDown = (e) => {
       const key = String(e.key || "");
       const lower = key.toLowerCase();
       const ctrl = e.ctrlKey || e.metaKey;
+
+      // Console help: shows which keys the browser really receives.
+      if (e.metaKey || key === "Meta" || key === "PrintScreen") {
+        console.log("PROCTOR KEY DOWN", key, e.code, { meta: e.metaKey, shift: e.shiftKey, alt: e.altKey });
+      }
+
+      // Windows: the browser often never sees the key after the Windows key
+      // (Win+Print Screen, Win+Shift+S are taken by Windows first).
+      if (isWindows && key === "Meta" && !e.repeat) {
+        winDownAt = Date.now();
+      }
+      if (isWindows && key === "Shift" && e.metaKey) {
+        e.preventDefault();
+        handleScreenshotAttempt("Windows + Shift (Snipping Tool shortcut)");
+        return;
+      }
 
       // Screenshot keys: warn (3rd time submits)
       const shot = getScreenshotShortcut(e);
@@ -3502,6 +3539,27 @@ const Sidebar = () => {
     };
 
     const onKeyUp = (e) => {
+      if (e.metaKey || e.key === "Meta" || e.key === "PrintScreen") {
+        console.log("PROCTOR KEY UP", e.key, e.code);
+      }
+
+      // Windows key was held and released, and the page did NOT lose focus
+      // afterwards (a plain Windows key press opens the Start menu and takes
+      // the focus away). So it was used together with another key, which
+      // Windows swallowed: for example Windows + Print Screen.
+      if (isWindows && e.key === "Meta" && winDownAt) {
+        const downAt = winDownAt;
+        winDownAt = 0;
+        if (Date.now() - downAt < 4000) {
+          const releasedAt = Date.now();
+          setTimeout(() => {
+            if (winBlurSeenAt < releasedAt - 50 && document.hasFocus()) {
+              handleScreenshotAttempt("Windows key + another key (for example Win + Print Screen)");
+            }
+          }, 700);
+        }
+      }
+
       const shot = getScreenshotShortcut(e);
       if (shot) {
         handleScreenshotAttempt(shot);
@@ -3530,6 +3588,7 @@ const Sidebar = () => {
       document.removeEventListener("dragstart", onDragStart, true);
       document.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onWindowBlur);
       document.body.classList.remove("test-locked");
       style.remove();
     };
