@@ -126,6 +126,8 @@ export const getStudentQuizzes = async (req, res) => {
         question: q.question,
         type: q.type,
         options: q.options,
+        group: q.group || "",
+        groupText: q.groupText || "",
       })),
     }));
 

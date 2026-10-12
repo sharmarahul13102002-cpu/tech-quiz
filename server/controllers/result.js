@@ -50,6 +50,95 @@ const getCorrectIndex = (q) => {
     return -1;
 };
 
+// ==========================================
+// SHORT ANSWER CHECKING
+// The correct answer in the quiz can list several accepted answers,
+// separated by |   (for example:  7 1/2 | 7.5 | 15/2 ).
+// Capital letters, spaces, commas in big numbers (1,750), the minus sign
+// and numbers written as a fraction / mixed number / decimal are all treated
+// as the same answer. (The test screen uses the same rules.)
+// ==========================================
+const splitAcceptedAnswers = (text) =>
+  String(text ?? "")
+    .split("|")
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+const cleanAnswerText = (value, keepCommas = false) =>
+  String(value ?? "")
+    .toLowerCase()
+    .replace(/[−–—]/g, "-")
+    .replace(/₹/g, "")
+    .replace(/\brs\.?/g, "")
+    .replace(/×/g, "x")
+    .replace(/²/g, "^2")
+    .replace(/³/g, "^3")
+    .replace(/(\d),(?=\d{3}(?!\d))/g, (m, d) => (keepCommas ? m : d))
+    .replace(/\s+/g, " ")
+    .trim();
+
+const answerAsNumber = (value) => {
+  const s = cleanAnswerText(value)
+    .replace(/%$/, "")
+    .replace(
+      /\s*(km\/h|kmph|km|cm|g|min|mins|minutes|minute|hours|hour|hrs|hr|years|year|cookies|times)\s*$/,
+      "",
+    )
+    .trim();
+  let m = s.match(/^(-?)(\d+)\s+(\d+)\/(\d+)$/);
+  if (m) {
+    const d = Number(m[4]);
+    if (!d) return null;
+    return (m[1] ? -1 : 1) * (Number(m[2]) + Number(m[3]) / d);
+  }
+  m = s.match(/^(-?\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)$/);
+  if (m) {
+    const d = Number(m[2]);
+    if (!d) return null;
+    return Number(m[1]) / d;
+  }
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+  return null;
+};
+
+// "12, 18, 3"  /  "12 18 3"  /  "12 and 18 and 3"  ->  [12, 18, 3]
+const answerAsNumberList = (value) => {
+  // commas are kept here: "162,486" is the list 162 and 486
+  const s = cleanAnswerText(value, true);
+  if (!/\d/.test(s)) return null;
+  if (s.replace(/-?\d+(?:\.\d+)?|\band\b|[\s,;]/g, "") !== "") return null;
+  const nums = s.match(/-?\d+(?:\.\d+)?/g);
+  return nums && nums.length > 1 ? nums.map(Number) : null;
+};
+
+const sameNumber = (a, b) =>
+  Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+
+const answersMatch = (userValue, correctText) => {
+  const user = cleanAnswerText(userValue);
+  if (!user) return false;
+  const userCompact = user.replace(/\s+/g, "");
+  const userNumber = answerAsNumber(userValue);
+  const userList = answerAsNumberList(userValue);
+
+  return splitAcceptedAnswers(correctText).some((alt) => {
+    if (cleanAnswerText(alt).replace(/\s+/g, "") === userCompact) return true;
+
+    const altNumber = answerAsNumber(alt);
+    if (altNumber !== null && userNumber !== null && sameNumber(altNumber, userNumber)) {
+      return true;
+    }
+
+    const altList = answerAsNumberList(alt);
+    return (
+      !!altList &&
+      !!userList &&
+      altList.length === userList.length &&
+      altList.every((n, i) => sameNumber(n, userList[i]))
+    );
+  });
+};
+
 const isUnanswered = (a) =>
     a === undefined ||
     a === null ||
@@ -82,10 +171,9 @@ const markAnswers = (quiz, rawAnswers) => {
         }
 
         if (shortQ) {
-            const userText = String(ua).trim().toLowerCase();
-            const correctText = String(q.answerText || "").trim().toLowerCase();
+            const correctText = String(q.answerText || "").trim();
             storedAnswers.push(String(ua).trim().slice(0, 300));
-            if (correctText && userText === correctText) correct++;
+            if (correctText && answersMatch(ua, correctText)) correct++;
             else wrong++;
             return;
         }

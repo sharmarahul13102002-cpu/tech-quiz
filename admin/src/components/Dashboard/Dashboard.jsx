@@ -506,6 +506,24 @@ const Dashboard = () => {
         h === "correct"
     );
 
+    /* GROUP columns: rows with the same Group value are shown together
+       on ONE test screen. Group_Text is the shared question/story. */
+    const groupColumnIndex = header.findIndex(
+      (h) =>
+        h === "group" ||
+        h === "group id" ||
+        h === "group no" ||
+        h === "question group"
+    );
+
+    const groupTextColumnIndex = header.findIndex(
+      (h) =>
+        h === "group text" ||
+        h === "group question" ||
+        h === "common question" ||
+        h === "shared question"
+    );
+
     /* =====================================================
        OPTION COLUMN DETECTION
        Supports:
@@ -655,6 +673,14 @@ const Dashboard = () => {
           excludedIndexes.add(correctAnswerColumnIndex);
         }
 
+        if (groupColumnIndex !== -1) {
+          excludedIndexes.add(groupColumnIndex);
+        }
+
+        if (groupTextColumnIndex !== -1) {
+          excludedIndexes.add(groupTextColumnIndex);
+        }
+
         options = row
           .map((value, index) => ({
             value: String(value || "").trim(),
@@ -690,6 +716,16 @@ const Dashboard = () => {
             ).trim()
           : "";
 
+      const group =
+        groupColumnIndex !== -1
+          ? String(row[groupColumnIndex] || "").trim()
+          : "";
+
+      const groupText =
+        groupTextColumnIndex !== -1
+          ? String(row[groupTextColumnIndex] || "").trim()
+          : "";
+
       console.log(`CSV ROW ${i}:`, {
         question,
         questionType,
@@ -712,6 +748,8 @@ const Dashboard = () => {
             correctAnswerRaw ||
             correctOptionRaw ||
             "",
+          group,
+          groupText,
         });
 
         continue;
@@ -757,6 +795,8 @@ const Dashboard = () => {
             correctAnswerRaw ||
             correctOptionRaw ||
             "",
+          group,
+          groupText,
         });
 
         continue;
@@ -967,8 +1007,22 @@ const Dashboard = () => {
         options,
         answerKey,
         answerText,
+        group,
+        groupText,
       });
     }
+
+    /* A group shares ONE common text: take the first non-empty one
+       and give it to every row of the same group. */
+    const sharedGroupText = {};
+    parsedQuestions.forEach((q) => {
+      if (q.group && q.groupText && !sharedGroupText[q.group]) {
+        sharedGroupText[q.group] = q.groupText;
+      }
+    });
+    parsedQuestions.forEach((q) => {
+      q.groupText = q.group ? sharedGroupText[q.group] || "" : "";
+    });
 
     /* =====================================================
        VALIDATION
@@ -1005,6 +1059,11 @@ const Dashboard = () => {
       (q) => q.type === "mcq"
     ).length;
 
+    // Rows with the same Group share one screen; others have their own.
+    const screenCount = new Set(
+      parsedQuestions.map((q, n) => q.group || `__single_${n}`)
+    ).size;
+
     const shortAnswerCount =
       parsedQuestions.filter(
         (q) => q.type === "short_answer"
@@ -1015,7 +1074,10 @@ const Dashboard = () => {
       type: "success",
       message:
         `${parsedQuestions.length} questions loaded successfully ` +
-        `(${mcqCount} MCQ, ${shortAnswerCount} Short Answer)`,
+        `(${mcqCount} MCQ, ${shortAnswerCount} Short Answer)` +
+        (screenCount !== parsedQuestions.length
+          ? ` - shown on ${screenCount} test screens`
+          : ""),
     });
   };
 
@@ -1985,7 +2047,10 @@ const Dashboard = () => {
                         dashboardStyles.countBadge
                       }
                     >
-                      {questions.length} questions
+                      {new Set(
+                        questions.map((x, n) => x.group || `__single_${n}`)
+                      ).size}{" "}
+                      questions
                     </span>
                   </div>
                 </div>
@@ -1997,7 +2062,135 @@ const Dashboard = () => {
                     dashboardStyles.previewList
                   }
                 >
-                  {questions.map((q, idx) => (
+                  {questions.map((q, idx) => {
+                    // Only the FIRST part of a group draws the card;
+                    // the other parts are drawn inside it.
+                    if (
+                      q.group &&
+                      questions
+                        .slice(0, idx)
+                        .some((x) => x.group === q.group)
+                    ) {
+                      return null;
+                    }
+
+                    // The number of this test screen (rows of one group = one screen)
+                    const screenNo =
+                      new Set(
+                        questions
+                          .slice(0, idx)
+                          .map((x, n) => x.group || `__single_${n}`)
+                      ).size + 1;
+
+                    const screenTotal = new Set(
+                      questions.map((x, n) => x.group || `__single_${n}`)
+                    ).size;
+
+                    // GROUP CARD: one card, one answer box per part
+                    if (q.group) {
+                      const parts = questions.filter(
+                        (x) => x.group === q.group
+                      );
+
+                      return (
+                        <div
+                          key={idx}
+                          className={dashboardStyles.previewItem}
+                        >
+                          <div className="flex items-start gap-3">
+                            <div
+                              className={dashboardStyles.previewNumber}
+                            >
+                              {screenNo}
+                            </div>
+
+                            <div
+                              className={dashboardStyles.previewContent}
+                            >
+                              <div className="mb-3">
+                                <div className="flex items-center gap-2 mb-2">
+                                  <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700">
+                                    {parts.length} questions on this screen
+                                  </span>
+                                </div>
+
+                                <h4
+                                  className={
+                                    dashboardStyles.previewQuestion
+                                  }
+                                >
+                                  {q.groupText ||
+                                    parts[0].question}
+                                </h4>
+                              </div>
+
+                              <div className="space-y-4">
+                                {parts.map((part, k) => (
+                                  <div
+                                    key={k}
+                                    className="rounded-xl border border-gray-200 bg-gray-50 p-4"
+                                  >
+                                    <p className="mb-3 text-base font-semibold text-gray-800">
+                                      <span className="mr-2 text-indigo-600">
+                                        ({String.fromCharCode(97 + k)})
+                                      </span>
+                                      {part.question}
+                                    </p>
+
+                                    {part.type === "mcq" ? (
+                                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                        {part.options.map((opt, oi) => (
+                                          <div
+                                            key={oi}
+                                            className={`rounded-lg border px-3 py-2 text-sm ${
+                                              part.answerKey ===
+                                              letterForIndex(oi)
+                                                ? "border-green-400 bg-green-50 font-semibold text-green-800"
+                                                : "border-gray-200 bg-white text-gray-700"
+                                            }`}
+                                          >
+                                            {letterForIndex(oi)}. {opt}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    ) : (
+                                      <>
+                                        <div className="w-full rounded-lg border border-orange-200 bg-white px-4 py-3 text-sm text-gray-400">
+                                          Enter your answer...
+                                        </div>
+
+                                        <div className="mt-2 inline-flex items-center gap-2 rounded-lg bg-green-50 px-3 py-1.5">
+                                          <CheckCircle
+                                            size={16}
+                                            className="text-green-600"
+                                          />
+                                          <span className="text-sm font-semibold text-green-700">
+                                            Expected Answer:
+                                          </span>
+                                          <span className="text-sm text-gray-700">
+                                            {part.answerText || "—"}
+                                          </span>
+                                        </div>
+                                      </>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+
+                              <div className="mt-3 flex justify-end">
+                                <div
+                                  className={dashboardStyles.positionText}
+                                >
+                                  Question {screenNo} of {screenTotal}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
                     <div
                       key={idx}
                       className={
@@ -2011,7 +2204,7 @@ const Dashboard = () => {
                             dashboardStyles.previewNumber
                           }
                         >
-                          {idx + 1}
+                          {screenNo}
                         </div>
 
                         <div
@@ -2159,8 +2352,8 @@ const Dashboard = () => {
                                     dashboardStyles.positionText
                                   }
                                 >
-                                  Question {idx + 1} of{" "}
-                                  {questions.length}
+                                  Question {screenNo} of{" "}
+                                  {screenTotal}
                                 </div>
                               </div>
                             </>
@@ -2206,8 +2399,8 @@ const Dashboard = () => {
                                     dashboardStyles.positionText
                                   }
                                 >
-                                  Question {idx + 1} of{" "}
-                                  {questions.length}
+                                  Question {screenNo} of{" "}
+                                  {screenTotal}
                                 </div>
                               </div>
                             </div>
@@ -2215,7 +2408,8 @@ const Dashboard = () => {
                         </div>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}

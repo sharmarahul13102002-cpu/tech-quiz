@@ -61,6 +61,21 @@ const questionSchema = new mongoose.Schema(
             required: function () {
                 return this.type === "short_answer";
             }
+        },
+
+        // Questions that have the same group are shown together on ONE screen
+        // (for example the two blanks of one puzzle).
+        group: {
+            type: String,
+            default: "",
+            trim: true
+        },
+
+        // The common question text of a group, shown once above its parts
+        groupText: {
+            type: String,
+            default: "",
+            trim: true
         }
     },
 

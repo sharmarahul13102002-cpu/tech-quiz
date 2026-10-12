@@ -83,6 +83,9 @@ const levelColorMap = {
 // The 3rd screen violation (tab switch or leaving full screen) ends the test.
 // Violations 1 and 2 only show a warning.
 const MAX_SCREEN_VIOLATIONS = 3;
+// Multiple people in front of the camera: the student gets this many warnings.
+// The next incident after that submits the test automatically.
+const MAX_MULTIPLE_PEOPLE_WARNINGS = 3;
 
 // TIMER SWITCH: false = timer hidden and the test is NOT auto-submitted when
 // time ends. Change to true to bring the timer back.
@@ -125,6 +128,123 @@ const TEST_SESSION_ID = (() => {
     return makeTestSessionId();
   }
 })();
+
+// ---------------------------------------------------------------
+// SHORT ANSWER CHECKING
+// The correct answer in the quiz can list several accepted answers,
+// separated by |   (for example:  7 1/2 | 7.5 | 15/2 ).
+// Capital letters, spaces, commas in big numbers (1,750), the minus sign
+// and numbers written as a fraction / mixed number / decimal are all treated
+// as the same answer. The server uses the same rules when it marks the test.
+// ---------------------------------------------------------------
+const splitAcceptedAnswers = (text) =>
+  String(text ?? "")
+    .split("|")
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+const cleanAnswerText = (value, keepCommas = false) =>
+  String(value ?? "")
+    .toLowerCase()
+    .replace(/[−–—]/g, "-")
+    .replace(/₹/g, "")
+    .replace(/\brs\.?/g, "")
+    .replace(/×/g, "x")
+    .replace(/²/g, "^2")
+    .replace(/³/g, "^3")
+    .replace(/(\d),(?=\d{3}(?!\d))/g, (m, d) => (keepCommas ? m : d))
+    .replace(/\s+/g, " ")
+    .trim();
+
+const answerAsNumber = (value) => {
+  const s = cleanAnswerText(value)
+    .replace(/%$/, "")
+    .replace(
+      /\s*(km\/h|kmph|km|cm|g|min|mins|minutes|minute|hours|hour|hrs|hr|years|year|cookies|times)\s*$/,
+      "",
+    )
+    .trim();
+  let m = s.match(/^(-?)(\d+)\s+(\d+)\/(\d+)$/);
+  if (m) {
+    const d = Number(m[4]);
+    if (!d) return null;
+    return (m[1] ? -1 : 1) * (Number(m[2]) + Number(m[3]) / d);
+  }
+  m = s.match(/^(-?\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)$/);
+  if (m) {
+    const d = Number(m[2]);
+    if (!d) return null;
+    return Number(m[1]) / d;
+  }
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+  return null;
+};
+
+// "12, 18, 3"  /  "12 18 3"  /  "12 and 18 and 3"  ->  [12, 18, 3]
+const answerAsNumberList = (value) => {
+  // commas are kept here: "162,486" is the list 162 and 486
+  const s = cleanAnswerText(value, true);
+  if (!/\d/.test(s)) return null;
+  if (s.replace(/-?\d+(?:\.\d+)?|\band\b|[\s,;]/g, "") !== "") return null;
+  const nums = s.match(/-?\d+(?:\.\d+)?/g);
+  return nums && nums.length > 1 ? nums.map(Number) : null;
+};
+
+const sameNumber = (a, b) =>
+  Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+
+const answersMatch = (userValue, correctText) => {
+  const user = cleanAnswerText(userValue);
+  if (!user) return false;
+  const userCompact = user.replace(/\s+/g, "");
+  const userNumber = answerAsNumber(userValue);
+  const userList = answerAsNumberList(userValue);
+
+  return splitAcceptedAnswers(correctText).some((alt) => {
+    if (cleanAnswerText(alt).replace(/\s+/g, "") === userCompact) return true;
+
+    const altNumber = answerAsNumber(alt);
+    if (altNumber !== null && userNumber !== null && sameNumber(altNumber, userNumber)) {
+      return true;
+    }
+
+    const altList = answerAsNumberList(alt);
+    return (
+      !!altList &&
+      !!userList &&
+      altList.length === userList.length &&
+      altList.every((n, i) => sameNumber(n, userList[i]))
+    );
+  });
+};
+
+// The first accepted answer is the one shown to the student in the review.
+const showAcceptedAnswer = (text) => splitAcceptedAnswers(text)[0] || "";
+
+// ---------------------------------------------------------------
+// SCREENS
+// Questions that have the same "group" in the CSV are shown together on ONE
+// screen. A question without a group is a screen of its own.
+// Returns a list of screens; each screen is a list of question positions.
+// ---------------------------------------------------------------
+const buildScreens = (questions) => {
+  const screens = [];
+  const byGroup = {};
+  (questions || []).forEach((q, i) => {
+    const g = String(q?.group ?? "").trim();
+    if (!g) {
+      screens.push([i]);
+      return;
+    }
+    if (byGroup[g] === undefined) {
+      byGroup[g] = screens.length;
+      screens.push([i]);
+    } else {
+      screens[byGroup[g]].push(i);
+    }
+  });
+  return screens;
+};
 
 const REVEAL_KEY = "techAnswerRevealV1";
 
@@ -267,6 +387,7 @@ const Sidebar = () => {
   // Short quiet time right after the test opens, so nothing is counted while
   // the screen is still settling into full screen.
   const testGraceUntilRef = useRef(0);
+  const micStreamRef = useRef(null);
   // Focus-loss log: every time the student leaves the test tab or clicks another
   // window (visibilitychange + blur). Only logged and sent to the server.
   const focusLossEventsRef = useRef([]);
@@ -770,11 +891,33 @@ const Sidebar = () => {
     }, 8000);
   };
 
+  // Asks for the microphone. The browser's permission box takes focus away from
+  // the page, and that must NOT be counted as leaving the test. So nothing is
+  // counted while the box is open, and for 4 seconds after it is answered.
+  const requestMicrophone = async () => {
+    const existing = micStreamRef.current;
+    if (existing && existing.getAudioTracks().some((t) => t.readyState === "live")) {
+      return existing;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) return null;
+
+    const before = testGraceUntilRef.current;
+    testGraceUntilRef.current = Math.max(before, Date.now() + 60000);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      micStreamRef.current = stream;
+      return stream;
+    } finally {
+      testGraceUntilRef.current = Math.max(before, Date.now() + 4000);
+    }
+  };
+
   const startVoiceMonitoring = async () => {
     try {
       if (!cameraStreamRef.current || voiceCheckIntervalRef.current) return;
 
-      const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      const audioStream = await requestMicrophone();
+      if (!audioStream) return;
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       if (!AudioContextClass) return;
 
@@ -944,9 +1087,13 @@ const Sidebar = () => {
     multiplePeopleWarningCountRef.current = nextWarningCount;
     setMultiplePeopleWarningCount(nextWarningCount);
 
-    if (nextWarningCount === 1) {
+    if (nextWarningCount <= MAX_MULTIPLE_PEOPLE_WARNINGS) {
+      const warningsLeft = MAX_MULTIPLE_PEOPLE_WARNINGS - nextWarningCount;
       setMultiplePeopleWarningMessage(
-        "⚠️ Warning 1: Multiple people detected. Please ensure only the candidate is visible."
+        `⚠️ Warning ${nextWarningCount} of ${MAX_MULTIPLE_PEOPLE_WARNINGS}: Multiple people detected. Please ensure only the candidate is visible. ` +
+          (warningsLeft > 0
+            ? `You have ${warningsLeft} more warning${warningsLeft === 1 ? "" : "s"} before your test is submitted automatically.`
+            : "This was your last warning. If it happens again, your test will be submitted automatically.")
       );
       setShowMultiplePeopleWarning(true);
 
@@ -957,20 +1104,20 @@ const Sidebar = () => {
       multiplePeopleWarningTimeoutRef.current = setTimeout(() => {
         setShowMultiplePeopleWarning(false);
         multiplePeopleWarningTimeoutRef.current = null;
-      }, 5000);
+      }, 6000);
 
       await recordProctoringEvent("multiple_people");
       return;
     }
 
-    // Second separate incident: lock submission immediately.
+    // One incident more than the allowed warnings: lock submission immediately.
     hasAutoSubmittedRef.current = true;
     autoSubmissionInProgressRef.current = true;
     setShowNavigationWarning(false);
     setShowStudentDetailsModal(false);
     setShowSubmitModal(false);
     setMultiplePeopleWarningMessage(
-      "⚠️ Multiple people detected again. Your test has been automatically submitted."
+      "⚠️ Multiple people were detected again after all warnings. Your test has been automatically submitted."
     );
     setShowMultiplePeopleWarning(true);
 
@@ -1181,6 +1328,10 @@ const Sidebar = () => {
 
       watchCameraStream(stream);
 
+      // Ask for the microphone right now (before the test starts), so its
+      // permission box does not appear in the middle of the test.
+      requestMicrophone().catch(() => {});
+
       if (cameraVideoRef.current) {
         cameraVideoRef.current.srcObject = stream;
         cameraVideoRef.current.muted = true;
@@ -1209,6 +1360,10 @@ const Sidebar = () => {
 
   const stopCamera = () => {
     stopProctoring();
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((track) => track.stop());
+      micStreamRef.current = null;
+    }
     if (cameraStreamRef.current) {
       cameraStreamRef.current.getTracks().forEach((track) => track.stop());
       cameraStreamRef.current = null;
@@ -1808,12 +1963,9 @@ const Sidebar = () => {
         ((!q.options || q.options.length === 0) && q.answerText);
 
       if (isShortAnswer) {
-        const userText = String(userAns).trim().toLowerCase();
-        const correctText = String(q.answerText || q.correctAnswerText || "")
-          .trim()
-          .toLowerCase();
+        const correctText = String(q.answerText || q.correctAnswerText || "").trim();
 
-        if (correctText && userText === correctText) {
+        if (correctText && answersMatch(userAns, correctText)) {
           correct++;
         } else {
           wrong++;
@@ -2237,7 +2389,7 @@ const Sidebar = () => {
       return;
     }
 
-    testGraceUntilRef.current = Date.now() + 2500;
+    testGraceUntilRef.current = Math.max(testGraceUntilRef.current, Date.now() + 2500);
     cameraLostRef.current = false;
     setCameraLost(false);
     clearFocusLog();
@@ -2865,21 +3017,23 @@ const Sidebar = () => {
     selectGroupAndContinue(entryForm.group);
   };
 
-  const handleShortAnswerChange = (answer) => {
+  // idx = which question gets the answer. On a screen with several parts,
+  // each part has its own box and passes its own position.
+  const handleShortAnswerChange = (answer, idx = currentQuestion) => {
     if (!isQuizStarted || isSubmitted || reviewMode) return;
 
     const newAnswers = {
       ...userAnswers,
-      [currentQuestion]: answer,
+      [idx]: answer,
     };
 
     setUserAnswers(newAnswers);
 
     const newCompleted = new Set(completedQuestions);
     if (String(answer).trim() !== "") {
-      newCompleted.add(currentQuestion);
+      newCompleted.add(idx);
     } else {
-      newCompleted.delete(currentQuestion);
+      newCompleted.delete(idx);
     }
 
     setCompletedQuestions(newCompleted);
@@ -2892,18 +3046,18 @@ const Sidebar = () => {
     });
   };
 
-  const handleAnswerSelect = (answerIndex) => {
+  const handleAnswerSelect = (answerIndex, idx = currentQuestion) => {
     if (!isQuizStarted || isSubmitted || reviewMode) return;
 
     const newAnswers = {
       ...userAnswers,
-      [currentQuestion]: answerIndex,
+      [idx]: answerIndex,
     };
 
     setUserAnswers(newAnswers);
 
     const newCompleted = new Set(completedQuestions);
-    newCompleted.add(currentQuestion);
+    newCompleted.add(idx);
     setCompletedQuestions(newCompleted);
 
     // ✅ REALTIME UPDATE (IMPORTANT)
@@ -2922,39 +3076,54 @@ const Sidebar = () => {
       setMarkedForReview((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
+    // The first question of the open screen stands for the whole screen.
+    const openScreen = buildScreens(getQuestions()).find((sc) =>
+      sc.includes(currentQuestion),
+    );
+    const screenFirst = openScreen ? openScreen[0] : currentQuestion;
     setVisitedQuestions((prev) => {
-      if (prev.has(currentQuestion)) return prev;
+      if (prev.has(screenFirst)) return prev;
       const next = new Set(prev);
-      next.add(currentQuestion);
+      next.add(screenFirst);
       return next;
     });
   }, [isQuizStarted, isSubmitted, currentQuestion]);
 
   const toggleMarkForReview = () => {
     if (!isQuizStarted || isSubmitted || reviewMode) return;
+    const openScreen = buildScreens(getQuestions()).find((sc) =>
+      sc.includes(currentQuestion),
+    );
+    const screenFirst = openScreen ? openScreen[0] : currentQuestion;
     setMarkedForReview((prev) => {
       const next = new Set(prev);
-      if (next.has(currentQuestion)) next.delete(currentQuestion);
-      else next.add(currentQuestion);
+      if (next.has(screenFirst)) next.delete(screenFirst);
+      else next.add(screenFirst);
       return next;
     });
   };
 
+  // Previous / Next move from SCREEN to screen. A screen can hold several
+  // questions that belong together (same group in the CSV).
   const handleQuestionNavigation = (direction) => {
     if (!isQuizStarted && !reviewMode) return;
 
-    const questions = getQuestions();
+    const navScreens = buildScreens(getQuestions());
+    const screenNow = Math.max(
+      0,
+      navScreens.findIndex((sc) => sc.includes(currentQuestion)),
+    );
+    const targetScreen =
+      direction === "prev"
+        ? navScreens[screenNow - 1]
+        : direction === "next"
+          ? navScreens[screenNow + 1]
+          : undefined;
+    const targetIndex = targetScreen ? targetScreen[0] : undefined;
 
     // Review/submitted mode does not track question time
     if (isSubmitted || reviewMode) {
-      if (direction === "prev" && currentQuestion > 0) {
-        setCurrentQuestion(currentQuestion - 1);
-      } else if (
-        direction === "next" &&
-        currentQuestion < questions.length - 1
-      ) {
-        setCurrentQuestion(currentQuestion + 1);
-      }
+      if (targetIndex !== undefined) setCurrentQuestion(targetIndex);
       return;
     }
 
@@ -2970,25 +3139,14 @@ const Sidebar = () => {
         (questionTimesRef.current[currentQuestion] || 0) + timeSpent;
     }
 
-    if (direction === "prev" && currentQuestion > 0) {
-      setCurrentQuestion(currentQuestion - 1);
-      questionStartedAtRef.current = Date.now();
-    } else if (
-      direction === "next" &&
-      currentQuestion < questions.length - 1
-    ) {
-      setCurrentQuestion(currentQuestion + 1);
+    if (targetIndex !== undefined) {
+      setCurrentQuestion(targetIndex);
       questionStartedAtRef.current = Date.now();
     }
 
     // Persist latest timing immediately
     persistProgressForLevel(selectedTech, selectedLevel, {
-      currentQuestion:
-        direction === "prev" && currentQuestion > 0
-          ? currentQuestion - 1
-          : direction === "next" && currentQuestion < questions.length - 1
-            ? currentQuestion + 1
-            : currentQuestion,
+      currentQuestion: targetIndex !== undefined ? targetIndex : currentQuestion,
       questionTimes: questionTimesRef.current,
     });
   };
@@ -3942,6 +4100,9 @@ const Sidebar = () => {
   // Counts one screen violation (tab switch, window switch or leaving full
   // screen). The first 2 warn, the 3rd automatically submits the test.
   const registerScreenViolation = (source) => {
+    // A blocked second tab must not count violations or submit the test.
+    if (sessionLostRef.current) return screenViolationCountRef.current;
+
     // Nothing is counted while the test is just opening.
     if (Date.now() < testGraceUntilRef.current) {
       return screenViolationCountRef.current;
@@ -4171,6 +4332,22 @@ const Sidebar = () => {
 
   const questions = getQuestions();
   const currentQ = questions[currentQuestion];
+
+  // The screen that is open now. A screen shows one question, or several
+  // parts that belong together (same group in the CSV).
+  const screens = buildScreens(questions);
+  const currentScreenIdx = Math.max(
+    0,
+    screens.findIndex((sc) => sc.includes(currentQuestion)),
+  );
+  const currentScreen = screens[currentScreenIdx] || [currentQuestion];
+  const isGroupedScreen = currentScreen.length > 1;
+  const screenKey = currentScreen[0];
+  const groupHeading =
+    currentScreen
+      .map((qi) => questions[qi])
+      .find((q) => q && String(q.groupText || "").trim())?.groupText || "";
+
   const score = calculateScore();
   const getPerformanceStatus = () => {
     if (score.percentage >= 90)
@@ -4233,11 +4410,10 @@ const Sidebar = () => {
         question.answerText);
 
     if (isShortAnswer) {
-      const userText = String(answer).trim().toLowerCase();
       const correctText = String(
         question.answerText || question.correctAnswer || ""
-      ).trim().toLowerCase();
-      return userText === correctText ? "correct" : "incorrect";
+      ).trim();
+      return answersMatch(answer, correctText) ? "correct" : "incorrect";
     }
 
     if (answer === question.correctAnswer) {
@@ -4268,15 +4444,130 @@ const Sidebar = () => {
 
   const answerFeedback = getAnswerFeedback();
 
+  // One answer area: a text box (short answer) or the option buttons (MCQ).
+  // qi = the question position. On a screen with several parts this is called
+  // once for each part, so every part has its own box.
+  const renderAnswerBody = (qi) => {
+    const q = questions[qi];
+    if (!q) return null;
+
+    const isShortAnswer =
+      q.type === "short" ||
+      q.type === "short-answer" ||
+      q.type === "shortAnswer" ||
+      q.type === "short_answer" ||
+      ((!q.options || q.options.length === 0) && q.answerText);
+
+    if (isShortAnswer) {
+      const currentAnswer = String(userAnswers[qi] ?? "");
+      const shortCorrectAll = String(q.answerText || q.correctAnswer || "").trim();
+      const shortCorrect = showAcceptedAnswer(shortCorrectAll);
+      const shortIsCorrect =
+        currentAnswer.trim() !== "" && answersMatch(currentAnswer, shortCorrectAll);
+
+      return (
+        <div className="w-full space-y-3">
+          <label className="block text-sm font-semibold text-slate-700">
+            Your Answer
+          </label>
+          <input
+            type="text"
+            id={`sm-answer-${qi}`}
+            name={`sm-answer-${qi}`}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            aria-autocomplete="none"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            value={currentAnswer}
+            onChange={(e) => handleShortAnswerChange(e.target.value, qi)}
+            disabled={!isQuizStarted || isSubmitted || reviewMode}
+            placeholder="Enter your answer..."
+            className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-800 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100 disabled:cursor-not-allowed"
+          />
+
+          {reviewMode && (
+            <div className={`rounded-lg px-4 py-3 text-sm ${shortIsCorrect ? "bg-emerald-50 text-emerald-700" : currentAnswer.trim() ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-700"}`}>
+              {shortIsCorrect
+                ? "✓ Correct Answer"
+                : currentAnswer.trim()
+                  ? `✗ Incorrect. Correct answer: ${shortCorrect}`
+                  : `Correct answer: ${shortCorrect}`}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <div className={sidebarStyles.optionsContainer}>
+        {q.options?.map((option, index) => {
+          const isSelected = userAnswers[qi] === index;
+          const isCorrect = index === q.correctAnswer;
+          const showFeedback = reviewMode || isSubmitted;
+
+          const optionStyle = getOptionButtonStyle(
+            isSelected,
+            isCorrect,
+            showFeedback,
+            index,
+            q.correctAnswer,
+          );
+
+          return (
+            <button
+              key={index}
+              onClick={() => handleAnswerSelect(index, qi)}
+              disabled={!isQuizStarted || isSubmitted || reviewMode}
+              className={`${sidebarStyles.optionButton} ${optionStyle.buttonClass} ${(isQuizStarted || reviewMode) && !isSubmitted && !reviewMode ? `${sidebarStyles.optionButtonHover}` : sidebarStyles.optionButtonDisabled}`}
+            >
+              <div className={sidebarStyles.optionContent}>
+                <div
+                  className={`${sidebarStyles.optionRadio} ${optionStyle.radioClass}`}
+                >
+                  {!showFeedback && isSelected && (
+                    <div className="w-2 h-2 rounded-full bg-white" />
+                  )}
+                  {showFeedback &&
+                    (isCorrect ? (
+                      <CheckCircle size={16} className="text-white" />
+                    ) : isSelected ? (
+                      <XCircle size={16} className="text-white" />
+                    ) : null)}
+                </div>
+                <span
+                  className={`${sidebarStyles.optionText} ${optionStyle.textClass}`}
+                >
+                  {option}
+                </span>
+
+                {showFeedback && isCorrect && (
+                  <span className={sidebarStyles.correctAnswerBadge}>
+                    Correct Answer
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
   // compute boolean for "is mobile" usage in markup
   // NOTE: treat widths < 1024 (lg) as mobile/tablet for layout/overlay behavior
   const isMobile = windowWidth < 1024;
 
   // ======= New small UI additions (non-functional) =======
   // Determine if current question is filled (answered) so we can show blue light
-  const isCurrentAnswered =
-    userAnswers[currentQuestion] !== undefined &&
-    userAnswers[currentQuestion] !== -1;
+  const isCurrentAnswered = currentScreen.every(
+    (qi) =>
+      userAnswers[qi] !== undefined &&
+      userAnswers[qi] !== -1 &&
+      String(userAnswers[qi]).trim() !== "",
+  );
 
   // Additional CSS to append to existing styles (non-invasive)
   const extraCss = `
@@ -4542,20 +4833,23 @@ const Sidebar = () => {
               {isQuizStarted && !isSubmitted ? (
                 (() => {
                   const paletteQuestions = getQuestions();
+                  // One box for each screen (a screen can hold several parts)
+                  const paletteScreens = buildScreens(paletteQuestions);
                   const isAnsweredAt = (i) =>
                     userAnswers[i] !== undefined &&
                     userAnswers[i] !== -1 &&
                     userAnswers[i] !== "";
-                  const answeredCount = paletteQuestions.filter((_, i) =>
-                    isAnsweredAt(i),
+                  const isScreenAnswered = (sc) => sc.every(isAnsweredAt);
+                  const answeredCount = paletteScreens.filter((sc) =>
+                    isScreenAnswered(sc),
                   ).length;
-                  const notAnsweredCount = paletteQuestions.filter(
-                    (_, i) => !isAnsweredAt(i) && visitedQuestions.has(i),
+                  const notAnsweredCount = paletteScreens.filter(
+                    (sc) => !isScreenAnswered(sc) && visitedQuestions.has(sc[0]),
                   ).length;
                   const unattemptedCount =
-                    paletteQuestions.length - answeredCount - notAnsweredCount;
-                  const markedCount = paletteQuestions.filter((_, i) =>
-                    markedForReview.has(i),
+                    paletteScreens.length - answeredCount - notAnsweredCount;
+                  const markedCount = paletteScreens.filter((sc) =>
+                    markedForReview.has(sc[0]),
                   ).length;
 
                   return (
@@ -4566,9 +4860,9 @@ const Sidebar = () => {
 
                       {/* Numbered grid */}
                       <div className="grid max-h-48 grid-cols-5 gap-2 overflow-y-auto p-1">
-                        {paletteQuestions.map((_, i) => {
-                          const answered = isAnsweredAt(i);
-                          const visited = visitedQuestions.has(i);
+                        {paletteScreens.map((sc, i) => {
+                          const answered = isScreenAnswered(sc);
+                          const visited = visitedQuestions.has(sc[0]);
                           let boxColor =
                             "bg-slate-100 text-slate-600 border-slate-300"; // Unattempted
                           if (answered)
@@ -4576,7 +4870,7 @@ const Sidebar = () => {
                               "bg-green-500 text-white border-green-600"; // Answered
                           else if (visited)
                             boxColor = "bg-red-500 text-white border-red-600"; // Not Answered
-                          const marked = markedForReview.has(i);
+                          const marked = markedForReview.has(sc[0]);
                           if (marked)
                             boxColor =
                               "bg-purple-600 text-white border-purple-700"; // Marked for review
@@ -4586,12 +4880,12 @@ const Sidebar = () => {
                               key={i}
                               type="button"
                               onClick={() => {
-                                handleDirectQuestionClick(i);
+                                handleDirectQuestionClick(sc[0]);
                                 if (windowWidth < 1024) setIsSidebarOpen(false);
                               }}
                               title={`Question ${i + 1}`}
                               className={`relative flex h-9 items-center justify-center rounded-lg border text-sm font-semibold ${boxColor} ${
-                                i === currentQuestion
+                                sc.includes(currentQuestion)
                                   ? "ring-2 ring-indigo-500 ring-offset-1"
                                   : ""
                               }`}
@@ -5130,7 +5424,7 @@ const Sidebar = () => {
                       <div className={sidebarStyles.quizStats}>
                         <div className={sidebarStyles.statItem}>
                           <div className={sidebarStyles.statNumber}>
-                            {questions.length}
+                            {buildScreens(questions).length}
                           </div>
                           <div className={sidebarStyles.statLabel}>
                             Questions
@@ -5160,7 +5454,7 @@ const Sidebar = () => {
                             title: "About the test",
                             tone: "text-indigo-700 bg-indigo-50 border-indigo-100",
                             items: [
-                              `This test has ${questions.length} questions and a time limit of ${getTimeLimit(selectedTech, selectedLevel) / 60} minutes.`,
+                              `This test has ${buildScreens(questions).length} questions and a time limit of ${getTimeLimit(selectedTech, selectedLevel) / 60} minutes.`,
                               'The timer starts as soon as you click "Start Quiz". It cannot be paused.',
                               "You can move between questions using the Question Palette, or the Previous and Next buttons. You can change an answer any time before you submit.",
                               "Your answers are saved automatically.",
@@ -5261,8 +5555,9 @@ const Sidebar = () => {
               {/* Timer and progress bar */}
               <div className="mb-8 rounded-2xl border border-green-200 bg-white p-5 shadow-sm sm:p-6">
                 {(() => {
-                  const totalQs = questions.length || 1;
-                  const answeredCount = questions.filter((_, i) => {
+                  const progressScreens = buildScreens(questions);
+                  const totalQs = progressScreens.length || 1;
+                  const isFilled = (i) => {
                     const a = userAnswers[i];
                     return (
                       a !== undefined &&
@@ -5270,7 +5565,10 @@ const Sidebar = () => {
                       a !== -1 &&
                       !(typeof a === "string" && a.trim() === "")
                     );
-                  }).length;
+                  };
+                  const answeredCount = progressScreens.filter((sc) =>
+                    sc.every(isFilled),
+                  ).length;
                   const notAnsweredCount = totalQs - answeredCount;
                   const percentDone = Math.round((answeredCount / totalQs) * 100);
                   const percentLeft = 100 - percentDone;
@@ -5326,7 +5624,7 @@ const Sidebar = () => {
                       <div className="mt-5">
                         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
                           <span className="font-semibold text-green-700">
-                            Attempted: {answeredCount} / {questions.length} ({percentDone}%)
+                            Attempted: {answeredCount} / {progressScreens.length} ({percentDone}%)
                           </span>
                           <span className="font-medium text-slate-500">
                             Not attempted: {notAnsweredCount} ({percentLeft}%)
@@ -5368,13 +5666,15 @@ const Sidebar = () => {
                     </div>
                     <div>
                       <h2 className={sidebarStyles.questionTextContainer}>
-                        {currentQ.question}
+                        {isGroupedScreen && groupHeading
+                          ? groupHeading
+                          : currentQ.question}
                       </h2>
                     </div>
                   </div>
 
                   {/* Show status badge only in review mode */}
-                  {reviewMode ? (
+                  {reviewMode && !isGroupedScreen ? (
                     <div
                       className={`${sidebarStyles.statusBadge} ${answerFeedback.isCorrect
                           ? "bg-gradient-to-r from-emerald-100 to-teal-100 text-emerald-700"
@@ -5394,118 +5694,53 @@ const Sidebar = () => {
                   ) : null}
                 </div>
 
-                {/* Options / Short Answer */}
-                {(() => {
-                  const isShortAnswer =
-                    currentQ?.type === "short" ||
-                    currentQ?.type === "short-answer" ||
-                    currentQ?.type === "shortAnswer" ||
-                    currentQ?.type === "short_answer" ||
-                    ((!currentQ?.options || currentQ.options.length === 0) &&
-                      currentQ?.answerText);
-
-                  if (isShortAnswer) {
-                    const currentAnswer = userAnswers[currentQuestion] || "";
-                    const shortCorrect = String(
-                      currentQ?.answerText || currentQ?.correctAnswer || ""
-                    ).trim();
-                    const shortCorrectLower = shortCorrect.toLowerCase();
-                    const userLower = String(currentAnswer).trim().toLowerCase();
-                    const shortIsCorrect = userLower !== "" && userLower === shortCorrectLower;
-
-                    return (
-                      <div className="w-full space-y-3">
-                        <label className="block text-sm font-semibold text-slate-700">
-                          Your Answer
-                        </label>
-                        <input
-                          type="text"
-                          id={`sm-answer-${currentQuestion}`}
-                          name={`sm-answer-${currentQuestion}`}
-                          autoComplete="off"
-                          autoCorrect="off"
-                          autoCapitalize="off"
-                          spellCheck={false}
-                          aria-autocomplete="none"
-                          data-lpignore="true"
-                          data-1p-ignore="true"
-                          value={currentAnswer}
-                          onChange={(e) => handleShortAnswerChange(e.target.value)}
-                          disabled={!isQuizStarted || isSubmitted || reviewMode}
-                          placeholder="Enter your answer..."
-                          className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-800 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100 disabled:cursor-not-allowed"
-                        />
-
-                        {reviewMode && (
-                          <div className={`rounded-lg px-4 py-3 text-sm ${shortIsCorrect ? "bg-emerald-50 text-emerald-700" : currentAnswer.trim() ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-700"}`}>
-                            {shortIsCorrect
-                              ? "✓ Correct Answer"
-                              : currentAnswer.trim()
-                                ? `✗ Incorrect. Correct answer: ${shortCorrect}`
-                                : `Correct answer: ${shortCorrect}`}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <div className={sidebarStyles.optionsContainer}>
-                      {currentQ?.options?.map((option, index) => {
-                        const isSelected = userAnswers[currentQuestion] === index;
-                        const isCorrect = index === currentQ.correctAnswer;
-                        const showFeedback = reviewMode || isSubmitted;
-
-                        const optionStyle = getOptionButtonStyle(
-                          isSelected,
-                          isCorrect,
-                          showFeedback,
-                          index,
-                          currentQ.correctAnswer,
-                        );
-
-                        return (
-                          <button
-                            key={index}
-                            onClick={() => handleAnswerSelect(index)}
-                            disabled={!isQuizStarted || isSubmitted || reviewMode}
-                            className={`${sidebarStyles.optionButton} ${optionStyle.buttonClass} ${(isQuizStarted || reviewMode) && !isSubmitted && !reviewMode ? `${sidebarStyles.optionButtonHover}` : sidebarStyles.optionButtonDisabled}`}
-                          >
-                            <div className={sidebarStyles.optionContent}>
-                              <div
-                                className={`${sidebarStyles.optionRadio} ${optionStyle.radioClass}`}
-                              >
-                                {!showFeedback && isSelected && (
-                                  <div className="w-2 h-2 rounded-full bg-white" />
-                                )}
-                                {showFeedback &&
-                                  (isCorrect ? (
-                                    <CheckCircle size={16} className="text-white" />
-                                  ) : isSelected ? (
-                                    <XCircle size={16} className="text-white" />
-                                  ) : null)}
-                              </div>
-                              <span
-                                className={`${sidebarStyles.optionText} ${optionStyle.textClass}`}
-                              >
-                                {option}
+                {/* Options / Short Answer. A screen with several parts shows one
+                    answer box for each part, all on this one screen. */}
+                {isGroupedScreen ? (
+                  <div className="w-full space-y-5">
+                    {currentScreen.map((qi, k) => {
+                      const partStatus = reviewMode ? getQuestionStatus(qi) : "";
+                      return (
+                        <div
+                          key={qi}
+                          className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"
+                        >
+                          <div className="mb-3 flex items-start justify-between gap-3">
+                            <p className="text-base font-semibold text-slate-800">
+                              <span className="mr-2 text-indigo-600">
+                                ({String.fromCharCode(97 + k)})
                               </span>
-
-                              {showFeedback && isCorrect && (
-                                <span className={sidebarStyles.correctAnswerBadge}>
-                                  Correct Answer
-                                </span>
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  );
-                })()}
+                              {questions[qi]?.question}
+                            </p>
+                            {reviewMode && (
+                              <span
+                                className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold ${
+                                  partStatus === "correct"
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : partStatus === "incorrect"
+                                      ? "bg-rose-100 text-rose-700"
+                                      : "bg-amber-100 text-amber-700"
+                                }`}
+                              >
+                                {partStatus === "correct"
+                                  ? "Correct"
+                                  : partStatus === "incorrect"
+                                    ? "Incorrect"
+                                    : "Unattempted"}
+                              </span>
+                            )}
+                          </div>
+                          {renderAnswerBody(qi)}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  renderAnswerBody(currentQuestion)
+                )}
 
                 {/* Explanation for review mode */}
-                {reviewMode && (
+                {reviewMode && !isGroupedScreen && (
                   <div className={sidebarStyles.explanationContainer}>
                     <div className={sidebarStyles.explanationHeader}>
                       <BarChart3
@@ -5535,20 +5770,20 @@ const Sidebar = () => {
                 <button
                   onClick={() => handleQuestionNavigation("prev")}
                   disabled={
-                    currentQuestion === 0 || (!isQuizStarted && !reviewMode)
+                    currentScreenIdx === 0 || (!isQuizStarted && !reviewMode)
                   }
-                  className={`${sidebarStyles.prevButton} ${currentQuestion === 0 || (!isQuizStarted && !reviewMode)
+                  className={`${sidebarStyles.prevButton} ${currentScreenIdx === 0 || (!isQuizStarted && !reviewMode)
                       ? sidebarStyles.prevButtonDisabled
                       : sidebarStyles.prevButtonEnabled
                     } hover:brightness-110`}
                   style={{
                     backgroundImage: "none",
                     backgroundColor:
-                      currentQuestion === 0 || (!isQuizStarted && !reviewMode)
+                      currentScreenIdx === 0 || (!isQuizStarted && !reviewMode)
                         ? "#D1D5DB"
                         : "#6B7280",
                     color:
-                      currentQuestion === 0 || (!isQuizStarted && !reviewMode)
+                      currentScreenIdx === 0 || (!isQuizStarted && !reviewMode)
                         ? "#6B7280"
                         : "#FFFFFF",
                     opacity: 1,
@@ -5566,7 +5801,7 @@ const Sidebar = () => {
                       onClick={toggleMarkForReview}
                       className="flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold shadow-sm transition hover:brightness-110"
                       style={
-                        markedForReview.has(currentQuestion)
+                        markedForReview.has(screenKey)
                           ? {
                               backgroundColor: "#7E22CE",
                               color: "#FFFFFF",
@@ -5581,7 +5816,7 @@ const Sidebar = () => {
                     >
                       <Flag size={18} />
                       <span>
-                        {markedForReview.has(currentQuestion)
+                        {markedForReview.has(screenKey)
                           ? "Marked for Review (click to undo)"
                           : "Mark for Review"}
                       </span>
@@ -5591,7 +5826,7 @@ const Sidebar = () => {
                   {!isSubmitted &&
                     !reviewMode &&
                     isQuizStarted &&
-                    currentQuestion < questions.length - 1 && (
+                    currentScreenIdx < screens.length - 1 && (
                       <button
                         onClick={() => handleQuestionNavigation("next")}
                         className={`${sidebarStyles.nextButton} hover:brightness-110`}
@@ -5680,21 +5915,24 @@ const Sidebar = () => {
           <div className="relative w-[460px] max-w-[92vw] rounded-2xl bg-white p-7 shadow-2xl">
             <div className="flex items-center gap-3 mb-3">
               <div className={`h-10 w-10 rounded-full flex items-center justify-center ${
-                multiplePeopleWarningCount >= 2 ? "bg-red-100" : "bg-amber-100"
+                multiplePeopleWarningCount > MAX_MULTIPLE_PEOPLE_WARNINGS ? "bg-red-100" : "bg-amber-100"
               }`}>
                 <AlertCircle
-                  className={multiplePeopleWarningCount >= 2 ? "text-red-600" : "text-amber-600"}
+                  className={multiplePeopleWarningCount > MAX_MULTIPLE_PEOPLE_WARNINGS ? "text-red-600" : "text-amber-600"}
                   size={23}
                 />
               </div>
               <h3 className="text-xl font-semibold text-slate-800">
-                {multiplePeopleWarningCount >= 2 ? "Automatic Submission" : "Warning 1"}
+                {multiplePeopleWarningCount > MAX_MULTIPLE_PEOPLE_WARNINGS
+                  ? "Automatic Submission"
+                  : `Warning ${multiplePeopleWarningCount} of ${MAX_MULTIPLE_PEOPLE_WARNINGS}`}
               </h3>
             </div>
             <p className="text-slate-600 text-sm leading-relaxed">
               {multiplePeopleWarningMessage}
             </p>
-            {multiplePeopleWarningCount === 1 && (
+            {multiplePeopleWarningCount >= 1 &&
+              multiplePeopleWarningCount <= MAX_MULTIPLE_PEOPLE_WARNINGS && (
               <p className="mt-3 text-xs font-medium text-slate-500">
                 This warning is counted once for this multiple-person incident.
               </p>
