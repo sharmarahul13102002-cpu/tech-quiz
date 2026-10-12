@@ -265,6 +265,11 @@ const Sidebar = () => {
   // Phone / book seen: 1st time = blocking warning with OK, 2nd time = auto-submit
   const [forbiddenObjectNotice, setForbiddenObjectNotice] = useState(null);
   const forbiddenObjectCountRef = useRef(0);
+  // Screenshot keys (Print Screen, Win+Shift+S, Mac Cmd+Shift+3/4/5):
+  // 1st and 2nd time = warning (test keeps running), 3rd time = auto-submit
+  const [screenshotNotice, setScreenshotNotice] = useState(null);
+  const screenshotCountRef = useRef(0);
+  const lastScreenshotAtRef = useRef(0);
   // Blocked actions during the test (copy / paste / right-click / shortcut keys)
   const blockedCountRef = useRef(0);
   const blockedTypeCountsRef = useRef({});
@@ -315,6 +320,16 @@ const Sidebar = () => {
   const identityStrikesRef = useRef(0);
   const differentPersonIncidentRef = useRef(false);
   const lastFaceCountRef = useRef(0);
+  // No person in the camera: test is paused after 4 seconds.
+  // 1st and 2nd time = paused until the student is back, 3rd time = auto-submit.
+  const personMultipleRef = useRef(false);
+  const personStreakRef = useRef(0);
+  const singlePersonStreakRef = useRef(0);
+  const noFaceStreakRef = useRef(0);
+  const faceBackStreakRef = useRef(0);
+  const noPersonIncidentRef = useRef(false);
+  const noPersonCountRef = useRef(0);
+  const [noPersonNotice, setNoPersonNotice] = useState(null);
   const objectStateRef = useRef({});
   const lastEarphoneAtRef = useRef(0);
 
@@ -447,15 +462,33 @@ const Sidebar = () => {
         MEDIAPIPE_WASM_BASE
       );
 
-      faceDetectorRef.current = await FaceDetector.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath:
-            "https://storage.googleapis.com/mediapipe-models/face_detector/short_range/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
-          delegate: "GPU",
-        },
-        runningMode: "VIDEO",
-        minDetectionConfidence: 0.55,
-      });
+      const FACE_MODEL_URLS = [
+        "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/latest/blaze_face_short_range.tflite",
+        "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+      ];
+
+      const makeDetector = (modelAssetPath, delegate) =>
+        FaceDetector.createFromOptions(vision, {
+          baseOptions: { modelAssetPath, delegate },
+          runningMode: "VIDEO",
+          minDetectionConfidence: 0.5,
+        });
+
+      // Try each model address; for each one try the GPU, then the normal processor.
+      let lastError = null;
+      for (const url of FACE_MODEL_URLS) {
+        for (const delegate of ["GPU", "CPU"]) {
+          try {
+            faceDetectorRef.current = await makeDetector(url, delegate);
+            break;
+          } catch (err) {
+            lastError = err;
+            console.warn(`FACE DETECTOR FAILED (${delegate}):`, err);
+          }
+        }
+        if (faceDetectorRef.current) break;
+      }
+      if (!faceDetectorRef.current) throw lastError || new Error("Face detector could not be loaded");
 
       return faceDetectorRef.current;
     } catch (error) {
@@ -518,16 +551,23 @@ const Sidebar = () => {
       const vision = await FilesetResolver.forVisionTasks(
         MEDIAPIPE_WASM_BASE
       );
-      objectDetectorRef.current = await ObjectDetector.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath:
-            "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite",
-          delegate: "GPU",
-        },
-        runningMode: "VIDEO",
-        scoreThreshold: 0.5,
-        categoryAllowlist: ["cell phone", "book"],
-      });
+      const makeObjectDetector = (delegate) =>
+        ObjectDetector.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath:
+              "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite",
+            delegate,
+          },
+          runningMode: "VIDEO",
+          scoreThreshold: 0.5,
+          categoryAllowlist: ["cell phone", "book", "person"],
+        });
+      try {
+        objectDetectorRef.current = await makeObjectDetector("GPU");
+      } catch (gpuError) {
+        console.warn("OBJECT DETECTOR GPU FAILED, TRYING CPU:", gpuError);
+        objectDetectorRef.current = await makeObjectDetector("CPU");
+      }
       return objectDetectorRef.current;
     } catch (error) {
       console.error("OBJECT DETECTION INIT ERROR:", error);
@@ -620,6 +660,19 @@ const Sidebar = () => {
             (d.categories || []).map((c) => c.categoryName)
           );
           const now = Date.now();
+
+          // People (whole body / head and shoulders) big enough to be a real
+          // person in front of the camera, not a small picture on the wall.
+          const vw = cameraVideoRef.current.videoWidth || 640;
+          const vh = cameraVideoRef.current.videoHeight || 480;
+          const peopleSeen = (result?.detections || []).filter(
+            (d) =>
+              (d.categories || []).some((c) => c.categoryName === "person") &&
+              (d.boundingBox?.width ?? vw) >= vw * 0.12 &&
+              (d.boundingBox?.height ?? vh) >= vh * 0.2
+          ).length;
+          personStreakRef.current = peopleSeen >= 2 ? personStreakRef.current + 1 : 0;
+          personMultipleRef.current = personStreakRef.current >= 2;
           [
             ["phone", "cell phone", "phone_detected", "A mobile phone was seen in the camera view. Phones are not allowed during the test. This has been recorded."],
             ["book", "book", "book_detected", "A book or notebook was seen in the camera view. Books are not allowed during the test. This has been recorded."],
@@ -721,6 +774,10 @@ const Sidebar = () => {
       audioSourceRef.current = { source, stream: audioStream };
 
       const data = new Uint8Array(analyser.fftSize);
+      // Talking = loud sound in at least 5 of the last 8 seconds.
+      // Only the loudness is measured. Nothing is recorded or stored.
+      const loudSeconds = [];
+      let lastVoiceWarningAt = 0;
       voiceCheckIntervalRef.current = setInterval(() => {
         if (!proctoringActiveRef.current) return;
         analyser.getByteTimeDomainData(data);
@@ -731,6 +788,24 @@ const Sidebar = () => {
         }
         const rms = Math.sqrt(sum / data.length);
         if (rms > 0.08) recordProctoringEvent("voice_activity");
+
+        loudSeconds.push(rms > 0.06);
+        if (loudSeconds.length > 8) loudSeconds.shift();
+        const loudCount = loudSeconds.filter(Boolean).length;
+        const now = Date.now();
+        if (
+          loudSeconds.length >= 8 &&
+          loudCount >= 5 &&
+          now - lastVoiceWarningAt > 30000 &&
+          !hasAutoSubmittedRef.current &&
+          !autoSubmissionInProgressRef.current
+        ) {
+          lastVoiceWarningAt = now;
+          addDeviceEvent("voice_detected", "Talking or voices heard during the test");
+          setDeviceWarning(
+            "Talking or voices were heard. Please stay silent and be alone during the test. This has been recorded."
+          );
+        }
       }, 1000);
     } catch (error) {
       console.error("VOICE MONITORING ERROR:", error);
@@ -792,6 +867,47 @@ const Sidebar = () => {
   // Handle one NEW multiple-person incident. The face detector runs every 2.5s,
   // so this function deliberately ignores repeated detections until the number
   // of visible faces goes below 2 again.
+  // Nobody was seen in the camera for 4 seconds.
+  // 1st and 2nd time: the test is paused until the student sits back.
+  // 3rd time: the test is submitted automatically.
+  const handleNoPerson = async () => {
+    const count = noPersonCountRef.current + 1;
+    noPersonCountRef.current = count;
+    addDeviceEvent("no_face", `No person seen in the camera for 4 seconds (time ${count})`);
+
+    if (count < 3) {
+      setDeviceWarning("");
+      setNoPersonNotice({
+        final: false,
+        text: `No person is visible in the camera, so the test is paused. Please sit in front of the camera. This is warning ${count} of 2. If it happens one more time, your test will be submitted automatically. This has been recorded.`,
+      });
+      return;
+    }
+
+    // 3rd time: lock everything and submit
+    hasAutoSubmittedRef.current = true;
+    autoSubmissionInProgressRef.current = true;
+    setShowNavigationWarning(false);
+    setShowStudentDetailsModal(false);
+    setShowSubmitModal(false);
+    setDeviceWarning("");
+    setNoPersonNotice({
+      final: true,
+      text: "No person was visible in the camera again. This has been recorded. Your test is being submitted automatically.",
+    });
+
+    try {
+      await captureProctoringSnapshot("no_face");
+    } catch {
+      /* the photo never stops the submit */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    if (confirmSubmitRef.current) {
+      await confirmSubmitRef.current("no_person");
+    }
+  };
+
   const handleMultiplePeopleDetected = async () => {
     if (
       !proctoringActiveRef.current ||
@@ -874,11 +990,21 @@ const Sidebar = () => {
     proctoringEventCooldownRef.current = {};
     eventPhotoCountRef.current = 0;
     forbiddenObjectCountRef.current = 0;
+    screenshotCountRef.current = 0;
+    setScreenshotNotice(null);
     setForbiddenObjectNotice(null);
     referenceDescriptorRef.current = null;
     identityStrikesRef.current = 0;
     differentPersonIncidentRef.current = false;
     lastFaceCountRef.current = 0;
+    personMultipleRef.current = false;
+    personStreakRef.current = 0;
+    singlePersonStreakRef.current = 0;
+    noFaceStreakRef.current = 0;
+    faceBackStreakRef.current = 0;
+    noPersonIncidentRef.current = false;
+    noPersonCountRef.current = 0;
+    setNoPersonNotice(null);
     multiplePeopleIncidentRef.current = false;
     multiplePeopleWarningCountRef.current = 0;
     setMultiplePeopleWarningCount(0);
@@ -907,25 +1033,73 @@ const Sidebar = () => {
         if (!proctoringActiveRef.current || cameraLostRef.current || !cameraVideoRef.current) return;
         try {
           const result = detector.detectForVideo(cameraVideoRef.current, Date.now());
-          const count = result?.detections?.length || 0;
+          // Only a real, big enough face counts. Small "faces" such as a photo
+          // on the wall or a pattern on a curtain are ignored.
+          const videoWidth = cameraVideoRef.current.videoWidth || 640;
+          const allFaces = result?.detections || [];
+          const faceSize = (d) => d?.boundingBox?.width ?? videoWidth;
+          const faceScore = (d) => d?.categories?.[0]?.score ?? 1;
+          // Strict: used to decide "nobody is there" (wall photos are ignored).
+          const count = allFaces.filter(
+            (d) => faceScore(d) >= 0.6 && faceSize(d) >= videoWidth * 0.08
+          ).length;
+          // Loose: used to decide "more than one person" (smaller / turned
+          // faces of a second person also count).
+          const looseCount = allFaces.filter(
+            (d) => faceScore(d) >= 0.5 && faceSize(d) >= videoWidth * 0.06
+          ).length;
           lastFaceCountRef.current = count;
 
-          if (count >= 2) {
+          // A covered camera is handled by the "camera covered" check, so it is
+          // not counted here as "no person".
+          const frameLooksCovered = isCoveredFrame(measureCameraFrame());
+
+          // ---- Nobody in front of the camera ----
+          if (frameLooksCovered) {
+            noFaceStreakRef.current = 0;
+          } else if (count === 0) {
+            faceBackStreakRef.current = 0;
+            noFaceStreakRef.current += 1;
+            // 4 checks in a row (about 4 seconds) = nobody is there
+            if (
+              noFaceStreakRef.current >= 4 &&
+              !noPersonIncidentRef.current &&
+              !hasAutoSubmittedRef.current &&
+              !autoSubmissionInProgressRef.current
+            ) {
+              noPersonIncidentRef.current = true;
+              await handleNoPerson();
+            }
+          } else {
+            noFaceStreakRef.current = 0;
+            // The student is back (seen 2 checks in a row): test continues.
+            if (noPersonIncidentRef.current) {
+              faceBackStreakRef.current += 1;
+              if (faceBackStreakRef.current >= 2) {
+                noPersonIncidentRef.current = false;
+                faceBackStreakRef.current = 0;
+                setNoPersonNotice((prev) => (prev && !prev.final ? null : prev));
+              }
+            }
+          }
+
+          // More than one person: two faces, or two people (body) seen by the
+          // object detector in 2 checks in a row.
+          if (looseCount >= 2 || personMultipleRef.current) {
+            singlePersonStreakRef.current = 0;
             await handleMultiplePeopleDetected();
           } else {
-            // Fewer than two faces means the previous multiple-person incident
-            // has ended. A later multiple-person detection can therefore count
-            // as the next warning.
-            multiplePeopleIncidentRef.current = false;
-
-            if (count === 0) {
-              await recordProctoringEvent("no_face");
+            // The incident ends only after 5 seconds with one person or less,
+            // so a face that flickers cannot count as a new warning.
+            singlePersonStreakRef.current += 1;
+            if (singlePersonStreakRef.current >= 5) {
+              multiplePeopleIncidentRef.current = false;
             }
           }
         } catch (error) {
           console.error("FACE DETECTION ERROR:", error);
         }
-      }, 2500);
+      }, 1000);
     }
 
     await startVoiceMonitoring();
@@ -1110,11 +1284,17 @@ const Sidebar = () => {
     }
   };
 
+  // A hand or object over the lens gives a dark or flat picture: not fully
+  // black, but with almost no detail. A real face and room have more detail.
+  const isCoveredFrame = (m) =>
+    !!m && ((m.mean < 45 && m.std < 14) || m.std < 4);
+  const isClearFrame = (m) => !!m && m.std >= 16 && m.mean >= 20;
+
   // Student pressed "Try camera again" (or the camera has to be restarted)
   const retryCamera = async () => {
     if (cameraLostKindRef.current === "covered") {
       const m = measureCameraFrame();
-      if (m && (m.mean >= 15 || m.std >= 8)) markCameraBack();
+      if (isClearFrame(m)) markCameraBack();
       return;
     }
     await restartCameraAfterLoss();
@@ -2874,12 +3054,12 @@ const Sidebar = () => {
       if (document.hidden) return;
       const m = measureCameraFrame();
       if (!m) return;
-      const looksCovered = m.mean < 10 && m.std < 5;
-      const looksUncovered = m.mean >= 15 || m.std >= 8;
+      const looksCovered = isCoveredFrame(m);
+      const looksUncovered = isClearFrame(m);
 
       if (!cameraLostRef.current) {
         coveredStrikesRef.current = looksCovered ? coveredStrikesRef.current + 1 : 0;
-        // 3 checks in a row (about 6 seconds) so a blink or a dark moment is ignored
+        // 3 checks in a row (about 4.5 seconds) so a blink or a dark moment is ignored
         if (coveredStrikesRef.current >= 3) {
           markCameraLost(
             "Camera is covered or the camera shutter is closed (picture is black)",
@@ -2890,7 +3070,7 @@ const Sidebar = () => {
         uncoveredStrikesRef.current = looksUncovered ? uncoveredStrikesRef.current + 1 : 0;
         if (uncoveredStrikesRef.current >= 2) markCameraBack();
       }
-    }, 2000);
+    }, 1500);
     return () => clearInterval(id);
   }, [isQuizStarted, isSubmitted, reviewMode]);
 
@@ -2958,6 +3138,7 @@ const Sidebar = () => {
     "different_person",
     "phone_detected",
     "book_detected",
+    "voice_detected",
     "gamepad_connected",
     "copy_attempt",
     "cut_attempt",
@@ -2965,6 +3146,8 @@ const Sidebar = () => {
     "right_click",
     "key_blocked",
     "print_screen",
+    "screenshot_attempt",
+    "no_face",
   ];
 
   const addDeviceEvent = (type, detail = "") => {
@@ -3169,6 +3352,81 @@ const Sidebar = () => {
     return () => cleanups.forEach((fn) => fn());
   }, [isQuizStarted, isSubmitted, reviewMode]);
 
+  // ---------- Screenshot keys ----------
+  // The browser cannot block a screenshot, but it can see the key press.
+  // 1st and 2nd time: warning only, the test keeps running.
+  // 3rd time: the test is submitted automatically.
+  const handleScreenshotAttempt = async (detail) => {
+    if (hasAutoSubmittedRef.current || autoSubmissionInProgressRef.current) return;
+
+    // One key press can fire keydown + keyup (and Win+Shift+S fires repeatedly
+    // while held). Count it only once.
+    const now = Date.now();
+    if (now - lastScreenshotAtRef.current < 2500) return;
+    lastScreenshotAtRef.current = now;
+
+    const count = screenshotCountRef.current + 1;
+    screenshotCountRef.current = count;
+    addDeviceEvent("screenshot_attempt", `${detail} (time ${count})`);
+
+    if (count < 3) {
+      setScreenshotNotice({
+        final: false,
+        text: `You are taking a screenshot and this has been recorded. This is warning ${count} of 2. If you do it one more time, your test will be submitted automatically.`,
+      });
+      return;
+    }
+
+    // 3rd time: lock everything and submit
+    hasAutoSubmittedRef.current = true;
+    autoSubmissionInProgressRef.current = true;
+    setShowNavigationWarning(false);
+    setShowStudentDetailsModal(false);
+    setShowSubmitModal(false);
+    setDeviceWarning("");
+    setScreenshotNotice({
+      final: true,
+      text: "You took a screenshot again. This has been recorded. Your test is being submitted automatically.",
+    });
+
+    try {
+      await captureProctoringSnapshot("screenshot_attempt");
+    } catch {
+      /* the photo never stops the submit */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    if (confirmSubmitRef.current) {
+      await confirmSubmitRef.current("screenshot_attempt");
+    }
+  };
+
+  // Returns a short name if this key press is a screenshot / screen-recording shortcut.
+  const getScreenshotShortcut = (e) => {
+    const key = String(e.key || "");
+    const code = String(e.code || "");
+    const lower = key.toLowerCase();
+
+    if (key === "PrintScreen" || key === "Snapshot" || code === "PrintScreen") {
+      if (e.metaKey) return "Windows + Print Screen";
+      if (e.altKey) return "Alt + Print Screen";
+      return "Print Screen key";
+    }
+    // Windows Snipping Tool
+    if (e.metaKey && e.shiftKey && (lower === "s" || code === "KeyS")) {
+      return "Win/Cmd + Shift + S (Snipping Tool)";
+    }
+    // Mac: Cmd+Shift+3 / 4 / 5 / 6 (with or without Ctrl)
+    if (e.metaKey && e.shiftKey && ["Digit3", "Digit4", "Digit5", "Digit6"].includes(code)) {
+      return `Mac screenshot (Cmd + Shift + ${code.slice(-1)})`;
+    }
+    // Windows Game Bar recording
+    if (e.metaKey && e.altKey && (lower === "r" || code === "KeyR")) {
+      return "Win + Alt + R (screen recording)";
+    }
+    return null;
+  };
+
   // ---------- Blocked actions during the test (copy / paste / right-click / shortcut keys) ----------
   // Every attempt is counted. The first 20 of each kind are also logged with the time.
   const recordBlockedAction = (type, detail = "") => {
@@ -3214,6 +3472,15 @@ const Sidebar = () => {
       const lower = key.toLowerCase();
       const ctrl = e.ctrlKey || e.metaKey;
 
+      // Screenshot keys: warn (3rd time submits)
+      const shot = getScreenshotShortcut(e);
+      if (shot) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleScreenshotAttempt(shot);
+        return;
+      }
+
       // Developer tools
       if (key === "F12") return block(e, "key_blocked", "F12");
       if (ctrl && e.shiftKey && ["i", "j", "c"].includes(lower)) {
@@ -3235,8 +3502,9 @@ const Sidebar = () => {
     };
 
     const onKeyUp = (e) => {
-      if (e.key === "PrintScreen") {
-        recordBlockedAction("print_screen", "PrintScreen key pressed");
+      const shot = getScreenshotShortcut(e);
+      if (shot) {
+        handleScreenshotAttempt(shot);
         // clears what PrintScreen copied (works in most browsers)
         try {
           navigator.clipboard?.writeText("");
@@ -3364,8 +3632,14 @@ const Sidebar = () => {
     const isScreenAutoSubmit = submissionReason === "screen_navigation";
     const isMultiplePeopleAutoSubmit = submissionReason === "multiple_people";
     const isForbiddenObjectAutoSubmit = submissionReason === "forbidden_object";
+    const isScreenshotAutoSubmit = submissionReason === "screenshot_attempt";
+    const isNoPersonAutoSubmit = submissionReason === "no_person";
     const isProctoringAutoSubmit =
-      isScreenAutoSubmit || isMultiplePeopleAutoSubmit || isForbiddenObjectAutoSubmit;
+      isScreenAutoSubmit ||
+      isMultiplePeopleAutoSubmit ||
+      isForbiddenObjectAutoSubmit ||
+      isScreenshotAutoSubmit ||
+      isNoPersonAutoSubmit;
 
     if (isProctoringAutoSubmit) {
       autoSubmissionInProgressRef.current = true;
@@ -4038,6 +4312,7 @@ const Sidebar = () => {
         items: [
           "Allow camera permission when your browser asks. Keep your camera on and your face clearly visible during the whole test.",
           "Only you should be in front of the camera. Photos are taken during the test for monitoring.",
+          "Stay silent during the test. The microphone only checks for talking or voices. No sound is recorded.",
         ],
       },
       {
@@ -4818,6 +5093,7 @@ const Sidebar = () => {
                               "You will be asked for your name, email and phone number.",
                               "Camera permission is required. Keep your camera on and your face clearly visible during the whole test.",
                               "Only you should be in front of the camera. Photos are taken during the test for monitoring.",
+                              "Stay silent during the test. The microphone only checks for talking or voices. No sound is recorded.",
                             ],
                           },
                           {
@@ -5555,6 +5831,49 @@ const Sidebar = () => {
         </div>
       )}
 
+      {noPersonNotice && isQuizStarted && !isSubmitted && (
+        <div className="fixed inset-0 z-[10097] flex items-center justify-center bg-slate-900/95 p-6">
+          <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-2xl">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-orange-100">
+              <VideoOff size={32} className="text-orange-600" />
+            </div>
+            <h2 className="mb-2 text-2xl font-bold text-gray-900">
+              {noPersonNotice.final ? "Test is being submitted" : "Test paused: no person in camera"}
+            </h2>
+            <p className="text-sm leading-6 text-gray-600">{noPersonNotice.text}</p>
+            {!noPersonNotice.final && (
+              <p className="mt-4 text-xs font-medium text-gray-500">
+                The test continues by itself when you are back in front of the camera.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {screenshotNotice && isQuizStarted && !isSubmitted && (
+        <div className="fixed inset-0 z-[10096] flex items-center justify-center bg-slate-900/90 p-6">
+          <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-2xl">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-orange-100">
+              <AlertCircle size={32} className="text-orange-600" />
+            </div>
+            <h2 className="mb-2 text-2xl font-bold text-gray-900">
+              {screenshotNotice.final ? "Test is being submitted" : "Warning: screenshot"}
+            </h2>
+            <p className="text-sm leading-6 text-gray-600">{screenshotNotice.text}</p>
+            {!screenshotNotice.final && (
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setScreenshotNotice(null)}
+                className="mt-6 w-full rounded-xl bg-green-600 px-5 py-3 text-sm font-bold text-white hover:bg-green-700"
+              >
+                OK, back to test
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {forbiddenObjectNotice && isQuizStarted && !isSubmitted && (
         <div className="fixed inset-0 z-[10095] flex items-center justify-center bg-slate-900/90 p-6">
           <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-2xl">
@@ -5592,7 +5911,7 @@ const Sidebar = () => {
             </h2>
             <p className="text-sm leading-6 text-gray-600">
               {cameraLostKind === "covered"
-                ? "Your camera picture is black. Please open the camera shutter or remove whatever is covering the camera, and make sure your face is clearly visible."
+                ? "Your camera is covered or the picture is too dark. Please remove your hand or whatever is covering the camera, open the camera shutter, and make sure your face is clearly visible."
                 : "Your camera has stopped working. Plug it back in or turn it on."}{" "}
               The test will open again by itself when the camera is back.
               Your answers are saved. The timer keeps running.

@@ -322,6 +322,7 @@ export const CreatemyResult = async (req, res) => {
             "speaker_removed",
             "gamepad_connected",
             "gamepad_removed",
+            "voice_detected",
             "earphone_connected",
             "earphone_at_start",
             "different_person",
@@ -336,7 +337,9 @@ export const CreatemyResult = async (req, res) => {
             "paste_attempt",
             "right_click",
             "key_blocked",
-            "print_screen"
+            "print_screen",
+            "screenshot_attempt",
+            "no_face"
         ];
 
         const rawDeviceEvents = Array.isArray(req.body.deviceEvents)

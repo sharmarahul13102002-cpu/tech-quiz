@@ -1224,6 +1224,8 @@ const Dashboard = () => {
         if (reason === "screen_navigation") return "Auto submitted - left quiz screen 3 times";
         if (reason === "multiple_people") return "Auto submitted - multiple people detected twice";
         if (reason === "forbidden_object") return "Auto submitted - phone / book seen twice";
+        if (reason === "screenshot_attempt") return "Auto submitted - screenshot taken 3 times";
+        if (reason === "no_person") return "Auto submitted - no person in camera 3 times";
         if (reason === "screen_navigation_warning") return "Left quiz screen before submission";
         if (reason === "time_up") return "Time limit exceeded";
         return "Manual submission";
@@ -1404,6 +1406,8 @@ const Dashboard = () => {
         earphone_connected: "Earphones / headset connected during test (not allowed)",
         earphone_at_start: "Earphones / Bluetooth headset already connected at test start",
         different_person: "Different person detected (face did not match test start)",
+        voice_detected: "Talking / voices heard during the test",
+        no_face: "No person in the camera for 4 seconds (test paused)",
         phone_detected: "Mobile phone seen in camera view",
         book_detected: "Book / notebook seen in camera view",
         proctor_camera_stopped: "Test camera stopped (test was blocked)",
@@ -1416,6 +1420,7 @@ const Dashboard = () => {
         right_click: "Right-click (blocked)",
         key_blocked: "Blocked shortcut key pressed",
         print_screen: "PrintScreen key pressed (cannot be blocked)",
+        screenshot_attempt: "Screenshot / screen recording key pressed (warned)",
         other: "Other device change",
       };
 

@@ -121,7 +121,7 @@ export default function InstructionsScreen({
                 style={{ accentColor: ORANGE }}
               />
               <span className="text-sm leading-5 text-gray-700">
-                I agree to camera monitoring. Photos may be taken during the test for review.
+                I agree to camera and microphone monitoring during the test.
               </span>
             </label>
             {consentError && <p className="mt-1 text-xs text-red-600">{consentError}</p>}
