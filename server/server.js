@@ -14,6 +14,7 @@ import resultRoutes from "./routes/result.js";
 import userRoutes from "./routes/user.js";
 import proctoringRoutes from "./routes/proctoring.js";
 import analyticsRoutes from "./routes/analytics.js";
+import gamesRoutes from "./routes/games.js";
 
 const app = express();
 const PORT = process.env.PORT || 8080;
@@ -72,6 +73,8 @@ app.use("/api/result", resultRoutes);
 app.use("/api/proctoring", proctoringRoutes);
 
 app.use("/api/analytics", analyticsRoutes);
+
+app.use("/api/games", gamesRoutes);
 
 
 // ==========================================

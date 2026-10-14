@@ -1,0 +1,291 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { Download, RefreshCw, Search } from "lucide-react";
+import * as XLSX from "xlsx";
+import { useApi } from "../../services/api/api.js";
+
+/* =========================================================
+   SPEED MATH GAMES (admin only)
+   Shows everyone who signed in on the games website
+   (name, email, mobile) and how many times they played
+   each game. Free plays are 5 per game.
+   ========================================================= */
+
+// Names of the games. If a new game is added on the games website,
+// it still shows here with its id until you add its name below.
+const GAME_NAMES = {
+  "flash-anzan": "Flash Anzan",
+  "memory-cascade": "Memory Cascade",
+  hangman: "Number Hangman",
+  hectoc: "Hectoc",
+  kenken: "KenKen",
+  nullify: "Nullify",
+  sudoku: "Sudoku",
+  queens: "Queens",
+};
+
+const gameName = (id) => GAME_NAMES[id] || id;
+
+const fmtDate = (d) => {
+  const x = new Date(d);
+  return Number.isNaN(x.getTime())
+    ? ""
+    : x.toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+};
+
+const StatCard = ({ label, value, hint }) => (
+  <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
+    <p className="text-xs font-medium uppercase tracking-wide text-gray-500">{label}</p>
+    <p className="mt-1 text-2xl font-bold text-gray-800">{value}</p>
+    {hint ? <p className="mt-0.5 text-xs text-gray-400">{hint}</p> : null}
+  </div>
+);
+
+const PAGE = 50;
+
+const GamesPanel = () => {
+  const { request } = useApi();
+
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [onlyLimit, setOnlyLimit] = useState(false);
+  const [visible, setVisible] = useState(PAGE);
+
+  const load = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      setData(await request("/games/admin/leads"));
+    } catch (e) {
+      setError(e?.message || "Could not load the games data");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const freePlays = data?.freePlays || 5;
+  const t = data?.totals;
+  const perGame = data?.perGame || [];
+  const maxGamePlays = Math.max(...perGame.map((g) => g.plays), 1);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (data?.leads || []).filter((l) => {
+      if (onlyLimit && !l.hitLimit) return false;
+      if (!q) return true;
+      return [l.name, l.email, l.mobile].some((v) => String(v || "").toLowerCase().includes(q));
+    });
+  }, [data, search, onlyLimit]);
+
+  useEffect(() => setVisible(PAGE), [search, onlyLimit]);
+
+  const downloadExcel = () => {
+    if (!data) return;
+    const wb = XLSX.utils.book_new();
+    const gameIds = [...new Set([...Object.keys(GAME_NAMES), ...perGame.map((g) => g.gameId)])];
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        filtered.map((l) => {
+          const row = {
+            Name: l.name,
+            Email: l.email,
+            Mobile: l.mobile,
+            "Signed up": fmtDate(l.createdAt),
+            "Last seen": fmtDate(l.lastSeenAt),
+          };
+          gameIds.forEach((id) => {
+            row[gameName(id)] = l.plays?.[id] || 0;
+          });
+          row["Total plays"] = l.totalPlays;
+          row[`Reached ${freePlays} plays in a game`] = l.hitLimit ? "Yes" : "No";
+          row["Tries after the limit"] = l.blockedTries;
+          return row;
+        })
+      ),
+      "People"
+    );
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        perGame.map((g) => ({
+          Game: gameName(g.gameId),
+          "People who played": g.players,
+          "Total plays": g.plays,
+          [`People who reached ${freePlays} plays`]: g.hitLimit,
+          "Tries after the limit": g.blocked,
+        }))
+      ),
+      "Games"
+    );
+
+    XLSX.writeFile(wb, "speed_math_games_signins.xlsx");
+  };
+
+  return (
+    <div className="mt-6 bg-white rounded-2xl shadow-xl overflow-hidden">
+      <div className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-gray-100">
+        <div>
+          <h2 className="text-xl font-bold text-gray-800">Speed Math Games</h2>
+          <p className="text-sm text-gray-500 mt-1">
+            Who signed in on the games website and how many times each person played each game ({freePlays} free plays per game).
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={load}
+            disabled={loading}
+            className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+          >
+            <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
+            Refresh
+          </button>
+          <button
+            type="button"
+            onClick={downloadExcel}
+            disabled={!data}
+            className="inline-flex items-center gap-2 rounded-lg bg-green-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-green-700 disabled:opacity-50"
+          >
+            <Download size={16} />
+            Download Excel
+          </button>
+        </div>
+      </div>
+
+      <div className="p-5 space-y-6">
+        {error ? <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</p> : null}
+
+        {!data && loading ? <p className="text-sm text-gray-500">Loading…</p> : null}
+
+        {data ? (
+          <>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <StatCard label="People signed in" value={t.people} hint="Name, email and mobile given" />
+              <StatCard label="Total plays" value={t.totalPlays} hint="All games together" />
+              <StatCard label={`Reached ${freePlays} plays`} value={t.reachedLimit} hint="Used all free plays of a game" />
+              <StatCard label="Signed in, never played" value={t.neverPlayed} hint="Filled the form only" />
+            </div>
+
+            <div>
+              <h3 className="mb-3 text-sm font-semibold text-gray-700">Plays per game</h3>
+              {perGame.length === 0 ? (
+                <p className="text-sm text-gray-500">No plays yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {perGame.map((g) => (
+                    <div key={g.gameId} className="flex items-center gap-3 text-sm">
+                      <span className="w-40 shrink-0 text-gray-600">{gameName(g.gameId)}</span>
+                      <div className="h-3 flex-1 overflow-hidden rounded-full bg-gray-100">
+                        <div
+                          className="h-full rounded-full bg-orange-500"
+                          style={{ width: `${Math.round((g.plays / maxGamePlays) * 100)}%` }}
+                        />
+                      </div>
+                      <span className="w-48 text-right text-gray-700">
+                        <b>{g.plays}</b> plays · {g.players} {g.players === 1 ? "person" : "people"}
+                        {g.hitLimit ? ` · ${g.hitLimit} reached limit` : ""}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <h3 className="text-sm font-semibold text-gray-700">
+                  People ({filtered.length}
+                  {t.people > t.shown ? ` of ${t.people}, newest ${t.shown} shown` : ""})
+                </h3>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-2 text-sm text-gray-600">
+                    <input type="checkbox" checked={onlyLimit} onChange={(e) => setOnlyLimit(e.target.checked)} />
+                    Only people who reached {freePlays} plays
+                  </label>
+                  <div className="relative">
+                    <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                    <input
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Search name, email or mobile"
+                      className="w-64 rounded-lg border border-gray-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {filtered.length === 0 ? (
+                <p className="text-sm text-gray-500">{data.leads.length === 0 ? "Nobody has signed in yet." : "No one matches."}</p>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-gray-200">
+                  <table className="min-w-full text-sm">
+                    <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">
+                      <tr>
+                        <th className="px-4 py-3">Name</th>
+                        <th className="px-4 py-3">Email</th>
+                        <th className="px-4 py-3">Mobile</th>
+                        <th className="px-4 py-3">Signed up</th>
+                        <th className="px-4 py-3">Plays per game</th>
+                        <th className="px-4 py-3 text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {filtered.slice(0, visible).map((l) => (
+                        <tr key={l.id} className="align-top">
+                          <td className="px-4 py-3 font-medium text-gray-800">{l.name}</td>
+                          <td className="px-4 py-3 text-gray-600">{l.email}</td>
+                          <td className="px-4 py-3 text-gray-600">{l.mobile}</td>
+                          <td className="px-4 py-3 whitespace-nowrap text-gray-500">{fmtDate(l.createdAt)}</td>
+                          <td className="px-4 py-3">
+                            {Object.keys(l.plays || {}).length === 0 ? (
+                              <span className="text-gray-400">—</span>
+                            ) : (
+                              <div className="flex flex-wrap gap-1.5">
+                                {Object.entries(l.plays).map(([id, n]) => (
+                                  <span
+                                    key={id}
+                                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                                      n >= freePlays ? "bg-orange-100 text-orange-700" : "bg-gray-100 text-gray-700"
+                                    }`}
+                                  >
+                                    {gameName(id)} {n}/{freePlays}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold text-gray-800">{l.totalPlays}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {filtered.length > visible ? (
+                <button
+                  type="button"
+                  onClick={() => setVisible((v) => v + PAGE)}
+                  className="mt-3 text-sm font-semibold text-indigo-600 hover:underline"
+                >
+                  Show more ({filtered.length - visible} more)
+                </button>
+              ) : null}
+            </div>
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+};
+
+export default GamesPanel;

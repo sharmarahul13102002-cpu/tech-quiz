@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
 import AnalyticsPanel from "./AnalyticsPanel.jsx";
+import GamesPanel from "./GamesPanel.jsx";
 import RankingPanel from "./RankingPanel.jsx";
 import {
   Upload,
@@ -2472,6 +2473,9 @@ const Dashboard = () => {
             {/* OVERVIEW + FEEDBACK */}
 
             <AnalyticsPanel />
+
+            {/* SPEED MATH GAMES (who signed in on the games website) */}
+            <GamesPanel />
 
             {/* RANKING BY ACCURACY + SPEED */}
 
