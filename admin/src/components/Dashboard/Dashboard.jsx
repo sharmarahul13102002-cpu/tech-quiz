@@ -93,6 +93,23 @@ function parseCSVText(csvText) {
 
 const Dashboard = () => {
   const [grade, setGrade] = useState("");
+
+  const [activeTab, setActiveTab] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem("adminTab");
+      return ["quiz", "test", "games", "enroll"].includes(saved) ? saved : "quiz";
+    } catch {
+      return "quiz";
+    }
+  });
+  const changeTab = (id) => {
+    setActiveTab(id);
+    try {
+      sessionStorage.setItem("adminTab", id);
+    } catch {
+      /* ignore */
+    }
+  };
   const [timeLimit, setTimeLimit] = useState(30);
   const [questions, setQuestions] = useState([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -1636,11 +1653,35 @@ const Dashboard = () => {
           </div>
         </div>
 
-        {/* GRID */}
+        {/* TABS */}
 
+        <div className="sticky top-2 z-20 mb-5 flex gap-1.5 overflow-x-auto rounded-2xl bg-white p-1.5 shadow-lg">
+          {[
+            { id: "quiz", label: "Quiz Creation", icon: "\u{1F4DD}" },
+            { id: "test", label: "Enrollment Test Data", icon: "\u{1F4CA}" },
+            { id: "games", label: "Speed Math Games", icon: "\u{1F3AE}" },
+            { id: "enroll", label: "Enrollment", icon: "\u{1F9D1}\u200D\u{1F393}" },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => changeTab(t.id)}
+              className={`flex min-w-[150px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 py-3 text-sm font-bold transition ${
+                activeTab === t.id
+                  ? "bg-[#e5672b] text-white shadow-[0_3px_0_#b44e1f]"
+                  : "text-gray-500 hover:bg-gray-100 hover:text-gray-800"
+              }`}
+            >
+              <span>{t.icon}</span>
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+
+        {/* TAB 1: QUIZ CREATION */}
+        <div className={activeTab === "quiz" ? "" : "hidden"}>
         <div className={dashboardStyles.grid}>
-
-          {/* LEFT / MAIN COLUMN */}
 
           <div className={dashboardStyles.mainColumn}>
 
@@ -2470,140 +2511,9 @@ const Dashboard = () => {
               )}
             </div>
 
-            {/* OVERVIEW + FEEDBACK */}
-
-            <AnalyticsPanel />
-
-            {/* SPEED MATH GAMES (who signed in on the games website) */}
-            <GamesPanel />
-
-            {/* RANKING BY ACCURACY + SPEED */}
-
-            <RankingPanel results={studentResults} />
-
-            {/* STUDENT RESULTS - Excel download only */}
-
-            <div className="mt-6 bg-white rounded-2xl shadow-xl overflow-hidden">
-              <div className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div>
-                  <h2 className="text-xl font-bold text-gray-800">
-                    Student Test Results
-                  </h2>
-
-                  <p className="text-sm text-gray-500 mt-1">
-                    Download all submitted results as an Excel file. It
-                    also shows how much time each student was away from
-                    the test.
-                  </p>
-                </div>
-
-                <button
-                  onClick={exportResultsToExcel}
-                  disabled={isExporting}
-                  className="flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700 disabled:opacity-50"
-                >
-                  <Download size={18} />
-                  {isExporting ? "Preparing Excel..." : "Download Excel"}
-                </button>
-              </div>
-            </div>
           </div>
 
-          {/* RIGHT COLUMN */}
-
           <div className={dashboardStyles.rightColumn}>
-
-            {/* PLATFORM STATS */}
-
-            <div
-              className={
-                dashboardStyles.summaryCard
-              }
-            >
-              <h3
-                className={
-                  dashboardStyles.summaryTitle
-                }
-              >
-                👥 Platform Stats
-              </h3>
-
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span
-                    className={
-                      dashboardStyles.summaryLabel
-                    }
-                  >
-                    Total Registered Users
-                  </span>
-
-                  <div className="flex items-center gap-2">
-                    <Users
-                      className={
-                        dashboardStyles.summaryIcon
-                      }
-                    />
-
-                    <span
-                      className={
-                        dashboardStyles.summaryValue
-                      }
-                    >
-                      {adminStats.totalUsers}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <span
-                    className={
-                      dashboardStyles.summaryLabel
-                    }
-                  >
-                    Total Logged In Users
-                  </span>
-
-                  <div className="flex items-center gap-2">
-                    <CheckCircle
-                      className={
-                        dashboardStyles.summaryIcon
-                      }
-                    />
-
-                    <span
-                      className={
-                        dashboardStyles.summaryValue
-                      }
-                    >
-                      {adminStats.totalLoggedIn}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <span
-                    className={
-                      dashboardStyles.summaryLabel
-                    }
-                  >
-                    Login Rate
-                  </span>
-
-                  <div className="flex items-center gap-2">
-                    <BarChart
-                      className={
-                        dashboardStyles.summaryIcon
-                      }
-                    />
-
-                    <span className="text-green-600 font-semibold">
-                      {adminStats.loggedInPercentage}%
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
 
             {/* QUICK TIPS */}
 
@@ -2860,6 +2770,160 @@ const Dashboard = () => {
             </div>
           </div>
         </div>
+        </div>
+
+        {/* TAB 2: ENROLLMENT TEST DATA (ranking, stats, overview, feedback, results) */}
+        <div className={activeTab === "test" ? "" : "hidden"}>
+            {/* RANKING BY ACCURACY + SPEED */}
+
+            <RankingPanel results={studentResults} />
+
+            {/* PLATFORM STATS */}
+
+            <div
+              className={
+                dashboardStyles.summaryCard
+              }
+            >
+              <h3
+                className={
+                  dashboardStyles.summaryTitle
+                }
+              >
+                👥 Platform Stats
+              </h3>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span
+                    className={
+                      dashboardStyles.summaryLabel
+                    }
+                  >
+                    Total Registered Users
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    <Users
+                      className={
+                        dashboardStyles.summaryIcon
+                      }
+                    />
+
+                    <span
+                      className={
+                        dashboardStyles.summaryValue
+                      }
+                    >
+                      {adminStats.totalUsers}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span
+                    className={
+                      dashboardStyles.summaryLabel
+                    }
+                  >
+                    Total Logged In Users
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    <CheckCircle
+                      className={
+                        dashboardStyles.summaryIcon
+                      }
+                    />
+
+                    <span
+                      className={
+                        dashboardStyles.summaryValue
+                      }
+                    >
+                      {adminStats.totalLoggedIn}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span
+                    className={
+                      dashboardStyles.summaryLabel
+                    }
+                  >
+                    Login Rate
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    <BarChart
+                      className={
+                        dashboardStyles.summaryIcon
+                      }
+                    />
+
+                    <span className="text-green-600 font-semibold">
+                      {adminStats.loggedInPercentage}%
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* OVERVIEW + FEEDBACK */}
+
+            <AnalyticsPanel />
+
+            {/* STUDENT RESULTS - Excel download only */}
+
+            <div className="mt-6 bg-white rounded-2xl shadow-xl overflow-hidden">
+              <div className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold text-gray-800">
+                    Student Test Results
+                  </h2>
+
+                  <p className="text-sm text-gray-500 mt-1">
+                    Download all submitted results as an Excel file. It
+                    also shows how much time each student was away from
+                    the test.
+                  </p>
+                </div>
+
+                <button
+                  onClick={exportResultsToExcel}
+                  disabled={isExporting}
+                  className="flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700 disabled:opacity-50"
+                >
+                  <Download size={18} />
+                  {isExporting ? "Preparing Excel..." : "Download Excel"}
+                </button>
+              </div>
+            </div>
+        </div>
+
+        {/* TAB 3: SPEED MATH GAMES */}
+        <div className={activeTab === "games" ? "" : "hidden"}>
+            {/* SPEED MATH GAMES (who signed in on the games website) */}
+            <GamesPanel />
+
+        </div>
+
+        {/* TAB 4: ENROLLMENT */}
+        <div className={activeTab === "enroll" ? "" : "hidden"}>
+          <div className="mt-6 rounded-2xl bg-white p-10 text-center shadow-xl">
+            <div className="text-5xl">{"\u{1F9D1}\u200D\u{1F393}"}</div>
+            <h2 className="mt-3 text-xl font-bold text-gray-800">Enrollment</h2>
+            <p className="mx-auto mt-2 max-w-md text-sm text-gray-500">
+              This tab will show who is enrolling. There is no enrollment data
+              in this app yet.
+            </p>
+            <span className="mt-4 inline-block rounded-full bg-orange-50 px-3 py-1 text-xs font-bold text-orange-600">
+              Coming soon
+            </span>
+          </div>
+        </div>
+
       </div>
 
       {/* REPLACE TEST CONFIRM */}
