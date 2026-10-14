@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from "react";
 import AnalyticsPanel from "./AnalyticsPanel.jsx";
 import GamesPanel from "./GamesPanel.jsx";
 import RankingPanel from "./RankingPanel.jsx";
+import ReportCard from "./ReportCard.jsx";
 import {
   Upload,
   Users,
@@ -97,7 +98,7 @@ const Dashboard = () => {
   const [activeTab, setActiveTab] = useState(() => {
     try {
       const saved = sessionStorage.getItem("adminTab");
-      return ["quiz", "test", "games", "enroll"].includes(saved) ? saved : "quiz";
+      return ["quiz", "test", "games", "report"].includes(saved) ? saved : "quiz";
     } catch {
       return "quiz";
     }
@@ -1660,7 +1661,7 @@ const Dashboard = () => {
             { id: "quiz", label: "Quiz Creation", icon: "\u{1F4DD}" },
             { id: "test", label: "Enrollment Test Data", icon: "\u{1F4CA}" },
             { id: "games", label: "Speed Math Games", icon: "\u{1F3AE}" },
-            { id: "enroll", label: "Enrollment", icon: "\u{1F9D1}\u200D\u{1F393}" },
+            { id: "report", label: "Report Cards", icon: "\u{1F4C4}" },
           ].map((t) => (
             <button
               key={t.id}
@@ -2909,19 +2910,9 @@ const Dashboard = () => {
 
         </div>
 
-        {/* TAB 4: ENROLLMENT */}
-        <div className={activeTab === "enroll" ? "" : "hidden"}>
-          <div className="mt-6 rounded-2xl bg-white p-10 text-center shadow-xl">
-            <div className="text-5xl">{"\u{1F9D1}\u200D\u{1F393}"}</div>
-            <h2 className="mt-3 text-xl font-bold text-gray-800">Enrollment</h2>
-            <p className="mx-auto mt-2 max-w-md text-sm text-gray-500">
-              This tab will show who is enrolling. There is no enrollment data
-              in this app yet.
-            </p>
-            <span className="mt-4 inline-block rounded-full bg-orange-50 px-3 py-1 text-xs font-bold text-orange-600">
-              Coming soon
-            </span>
-          </div>
+        {/* TAB 4: REPORT CARDS */}
+        <div className={activeTab === "report" ? "" : "hidden"}>
+          <ReportCard results={studentResults} quizzes={allQuizzes} />
         </div>
 
       </div>
