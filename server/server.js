@@ -13,6 +13,7 @@ import adminRoutes from "./routes/admin.js";
 import resultRoutes from "./routes/result.js";
 import userRoutes from "./routes/user.js";
 import proctoringRoutes from "./routes/proctoring.js";
+import analyticsRoutes from "./routes/analytics.js";
 
 const app = express();
 const PORT = process.env.PORT || 8080;
@@ -69,6 +70,8 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/result", resultRoutes);
 
 app.use("/api/proctoring", proctoringRoutes);
+
+app.use("/api/analytics", analyticsRoutes);
 
 
 // ==========================================

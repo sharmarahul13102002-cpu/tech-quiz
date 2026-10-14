@@ -1,5 +1,6 @@
 import TestSession from "../model/TestSession.js";
 import { getAuth } from "@clerk/express";
+import { logTestStarted } from "./analyticsController.js";
 
 // If the active page has not checked in for this long, it is treated as closed
 export const SESSION_ALIVE_MS = 45 * 1000;
@@ -68,6 +69,9 @@ export const claimTestSession = async (req, res) => {
             },
             { upsert: true, new: true, setDefaultsOnInsert: true }
         );
+
+        // A brand new attempt = "test started" for the admin overview
+        if (fresh) logTestStarted(userId, grade);
 
         return res.status(200).json({ active: true, blocked: false });
     } catch (err) {

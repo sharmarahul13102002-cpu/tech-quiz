@@ -1,4 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
+import AnalyticsPanel from "./AnalyticsPanel.jsx";
+import RankingPanel from "./RankingPanel.jsx";
 import {
   Upload,
   Users,
@@ -1283,11 +1285,11 @@ const Dashboard = () => {
       }
 
       const getSubmissionReason = (reason) => {
-        if (reason === "screen_navigation") return "Auto submitted - left quiz screen 3 times";
-        if (reason === "multiple_people") return "Auto submitted - multiple people detected twice";
-        if (reason === "forbidden_object") return "Auto submitted - phone / book seen twice";
-        if (reason === "screenshot_attempt") return "Auto submitted - screenshot taken 3 times";
-        if (reason === "no_person") return "Auto submitted - no person in camera 3 times";
+        if (reason === "screen_navigation") return "Auto submitted - left quiz screen again after the warnings";
+        if (reason === "multiple_people") return "Auto submitted - multiple people detected again after the warnings";
+        if (reason === "forbidden_object") return "Auto submitted - phone / book seen again after the warnings";
+        if (reason === "screenshot_attempt") return "Auto submitted - screenshot taken again after the warnings";
+        if (reason === "no_person") return "Auto submitted - no person in camera again after the warnings";
         if (reason === "screen_navigation_warning") return "Left quiz screen before submission";
         if (reason === "time_up") return "Time limit exceeded";
         return "Manual submission";
@@ -2466,6 +2468,14 @@ const Dashboard = () => {
                 </ul>
               )}
             </div>
+
+            {/* OVERVIEW + FEEDBACK */}
+
+            <AnalyticsPanel />
+
+            {/* RANKING BY ACCURACY + SPEED */}
+
+            <RankingPanel results={studentResults} />
 
             {/* STUDENT RESULTS - Excel download only */}
 

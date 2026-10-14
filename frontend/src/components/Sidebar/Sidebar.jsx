@@ -80,12 +80,27 @@ const levelColorMap = {
 // iPhone Safari does not support full screen for web pages; there the
 // test continues without the full screen rule.
 // ------------------------------------------------------------------
-// The 3rd screen violation (tab switch or leaving full screen) ends the test.
-// Violations 1 and 2 only show a warning.
-const MAX_SCREEN_VIOLATIONS = 3;
-// Multiple people in front of the camera: the student gets this many warnings.
-// The next incident after that submits the test automatically.
-const MAX_MULTIPLE_PEOPLE_WARNINGS = 3;
+// ONE RULE FOR EVERY PROCTOR CHECK: the student gets 3 warnings and the 4th
+// time the test is submitted automatically. Change this one number to change
+// the rule for all checks below.
+const WARNINGS_BEFORE_AUTO_SUBMIT = 3;
+// Leaving the test screen (tab switch, window switch, leaving full screen,
+// connecting earphones): warnings 1-3 warn, the 4th violation ends the test.
+const MAX_SCREEN_VIOLATIONS = WARNINGS_BEFORE_AUTO_SUBMIT + 1;
+// Multiple people in front of the camera: this many warnings, then auto-submit.
+const MAX_MULTIPLE_PEOPLE_WARNINGS = WARNINGS_BEFORE_AUTO_SUBMIT;
+// Phone / book seen in the camera view.
+const MAX_OBJECT_WARNINGS = WARNINGS_BEFORE_AUTO_SUBMIT;
+// No person in the camera (test is paused each time).
+const MAX_NO_PERSON_WARNINGS = WARNINGS_BEFORE_AUTO_SUBMIT;
+// Screenshot keys.
+const MAX_SCREENSHOT_WARNINGS = WARNINGS_BEFORE_AUTO_SUBMIT;
+
+// Text shown in a warning: how many warnings are left.
+const afterWarningText = (used, total) =>
+  used >= total
+    ? "This was your last warning. If it happens again, your test will be submitted automatically."
+    : `You have ${total - used} more warning${total - used === 1 ? "" : "s"} before your test is submitted automatically.`;
 
 // TIMER SWITCH: false = timer hidden and the test is NOT auto-submitted when
 // time ends. Change to true to bring the timer back.
@@ -246,6 +261,196 @@ const buildScreens = (questions) => {
   return screens;
 };
 
+// ---------------------------------------------------------------
+// QUESTION TIMES FOR SAVING
+// All questions of one screen are visible together, so the time cannot be
+// measured for each of them alone. The time spent on a screen is shared
+// equally between its questions (whole seconds, the few left over go to the
+// first questions), so the total of the screen stays exact and no question of
+// a screen is saved as "0s" just because it was not the first one.
+// ---------------------------------------------------------------
+const buildQuestionTimes = (questions, timesByIndex) => {
+  const shared = [];
+  buildScreens(questions).forEach((screen) => {
+    const total = screen.reduce((sum, i) => sum + (Number(timesByIndex?.[i]) || 0), 0);
+    const each = Math.floor(total / screen.length);
+    let extra = total - each * screen.length;
+    screen.forEach((i) => {
+      shared[i] = each + (extra > 0 ? 1 : 0);
+      if (extra > 0) extra -= 1;
+    });
+  });
+  return (questions || []).map((_, index) => ({
+    questionNumber: index + 1,
+    timeTaken: shared[index] || 0,
+  }));
+};
+
+// ---------------------------------------------------------------
+// FEEDBACK FORM
+// Shown on the "Test Submitted" screen. The student can skip it.
+// ---------------------------------------------------------------
+const FEEDBACK_OPTIONS = {
+  difficulty: [
+    { value: "too_easy", label: "Too easy" },
+    { value: "just_right", label: "Just right" },
+    { value: "too_hard", label: "Too hard" },
+  ],
+  proctoring: [
+    { value: "fine", label: "No problem" },
+    { value: "annoying", label: "A bit annoying" },
+    { value: "issues", label: "Had technical issues" },
+  ],
+};
+
+const FeedbackForm = ({ grade }) => {
+  const { request } = useApi();
+  const doneKey = `techFeedbackDone:${grade || ""}`;
+
+  const [done, setDone] = useState(() => {
+    try {
+      return localStorage.getItem(doneKey) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [rating, setRating] = useState(0);
+  const [difficulty, setDifficulty] = useState("");
+  const [proctoring, setProctoring] = useState("");
+  const [comment, setComment] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+
+  const markDone = () => {
+    try {
+      localStorage.setItem(doneKey, "1");
+    } catch {
+      /* ignore */
+    }
+    setDone(true);
+  };
+
+  const send = async () => {
+    if (!rating) {
+      setError("Please choose a star rating first.");
+      return;
+    }
+    setError("");
+    setSending(true);
+    try {
+      await request("/analytics/feedback", "POST", {
+        grade,
+        rating,
+        difficulty,
+        proctoring,
+        comment: comment.trim(),
+      });
+      markDone();
+    } catch (e) {
+      setError(e?.message || "Could not send feedback. Please try again.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  if (done) {
+    return (
+      <p className="mt-8 rounded-xl bg-green-50 px-4 py-3 text-sm font-medium text-green-700">
+        Thank you for your feedback!
+      </p>
+    );
+  }
+
+  const choice = (name, current, setter, options) => (
+    <div className="flex flex-wrap justify-center gap-2">
+      {options.map((o) => (
+        <button
+          key={`${name}-${o.value}`}
+          type="button"
+          onClick={() => setter(current === o.value ? "" : o.value)}
+          className={`rounded-full border px-4 py-1.5 text-sm font-medium transition ${
+            current === o.value
+              ? "border-indigo-600 bg-indigo-600 text-white"
+              : "border-gray-300 bg-white text-gray-600 hover:bg-gray-50"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  return (
+    <div className="mt-8 border-t border-gray-200 pt-6 text-left">
+      <h3 className="text-center text-lg font-semibold text-gray-800">
+        How was your experience?
+      </h3>
+      <p className="mt-1 text-center text-sm text-gray-500">
+        Your feedback helps us make the test better. It takes 20 seconds.
+      </p>
+
+      <div className="mt-4 flex justify-center gap-1" role="radiogroup" aria-label="Rating">
+        {[1, 2, 3, 4, 5].map((n) => (
+          <button
+            key={n}
+            type="button"
+            onClick={() => setRating(n)}
+            aria-label={`${n} star${n > 1 ? "s" : ""}`}
+            className={`text-4xl leading-none transition ${
+              n <= rating ? "text-amber-400" : "text-gray-300 hover:text-amber-200"
+            }`}
+          >
+            ★
+          </button>
+        ))}
+      </div>
+
+      <p className="mt-5 text-center text-sm font-medium text-gray-700">
+        How was the difficulty of the test?
+      </p>
+      <div className="mt-2">
+        {choice("difficulty", difficulty, setDifficulty, FEEDBACK_OPTIONS.difficulty)}
+      </div>
+
+      <p className="mt-5 text-center text-sm font-medium text-gray-700">
+        How was the camera and monitoring?
+      </p>
+      <div className="mt-2">
+        {choice("proctoring", proctoring, setProctoring, FEEDBACK_OPTIONS.proctoring)}
+      </div>
+
+      <textarea
+        value={comment}
+        onChange={(e) => setComment(e.target.value.slice(0, 500))}
+        rows={3}
+        placeholder="Anything else you want to tell us? (optional)"
+        className="mt-5 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 focus:border-indigo-500 focus:outline-none"
+      />
+
+      {error && <p className="mt-2 text-center text-sm text-red-600">{error}</p>}
+
+      <div className="mt-4 flex items-center justify-center gap-3">
+        <button
+          type="button"
+          onClick={send}
+          disabled={sending}
+          className="rounded-lg bg-indigo-600 px-6 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+        >
+          {sending ? "Sending..." : "Send feedback"}
+        </button>
+        <button
+          type="button"
+          onClick={markDone}
+          disabled={sending}
+          className="rounded-lg border border-gray-300 px-5 py-2 text-sm font-medium text-gray-500 hover:bg-gray-50"
+        >
+          Skip
+        </button>
+      </div>
+    </div>
+  );
+};
+
 const REVEAL_KEY = "techAnswerRevealV1";
 
 const readSavedReveals = () => {
@@ -398,11 +603,11 @@ const Sidebar = () => {
   const extraScreenAtStartRef = useRef(null); // null = not checked, "yes" | "no" | "unknown"
   const [showExtraScreenWarning, setShowExtraScreenWarning] = useState(false);
   const [deviceWarning, setDeviceWarning] = useState("");
-  // Phone / book seen: 1st time = blocking warning with OK, 2nd time = auto-submit
+  // Phone / book seen: warnings 1-3 = blocking warning with OK, 4th time = auto-submit
   const [forbiddenObjectNotice, setForbiddenObjectNotice] = useState(null);
   const forbiddenObjectCountRef = useRef(0);
   // Screenshot keys (Print Screen, Win+Shift+S, Mac Cmd+Shift+3/4/5):
-  // 1st and 2nd time = warning (test keeps running), 3rd time = auto-submit
+  // 1st to 3rd time = warning (test keeps running), 4th time = auto-submit
   const [screenshotNotice, setScreenshotNotice] = useState(null);
   const screenshotCountRef = useRef(0);
   const lastScreenshotAtRef = useRef(0);
@@ -457,7 +662,7 @@ const Sidebar = () => {
   const differentPersonIncidentRef = useRef(false);
   const lastFaceCountRef = useRef(0);
   // No person in the camera: test is paused after 4 seconds.
-  // 1st and 2nd time = paused until the student is back, 3rd time = auto-submit.
+  // 1st to 3rd time = paused until the student is back, 4th time = auto-submit.
   const lastCountLogRef = useRef("");
   const personMultipleRef = useRef(false);
   const personStreakRef = useRef(0);
@@ -724,8 +929,8 @@ const Sidebar = () => {
     );
   };
 
-  // First time: the test is blocked by a warning until the student presses OK.
-  // Second time: the test is submitted automatically.
+  // 1st to 3rd time: the test is blocked by a warning until the student presses OK.
+  // 4th time: the test is submitted automatically.
   const handleForbiddenObject = async (eventType, label, what) => {
     if (
       !proctoringActiveRef.current ||
@@ -739,16 +944,16 @@ const Sidebar = () => {
     forbiddenObjectCountRef.current = count;
     addDeviceEvent(eventType, `${label} seen in the camera view (time ${count})`);
 
-    if (count === 1) {
+    if (count <= MAX_OBJECT_WARNINGS) {
       setDeviceWarning("");
       setForbiddenObjectNotice({
         final: false,
-        text: `${what} was seen in the camera view. Phones and books are not allowed during the test. Please remove it now and press OK to continue. If it is seen again, your test will be submitted automatically. This has been recorded.`,
+        text: `${what} was seen in the camera view. Phones and books are not allowed during the test. Please remove it now and press OK to continue. This is warning ${count} of ${MAX_OBJECT_WARNINGS}. ${afterWarningText(count, MAX_OBJECT_WARNINGS)} This has been recorded.`,
       });
       return;
     }
 
-    // Second time: lock everything and submit
+    // One time more than the allowed warnings: lock everything and submit
     hasAutoSubmittedRef.current = true;
     autoSubmissionInProgressRef.current = true;
     setShowNavigationWarning(false);
@@ -772,7 +977,7 @@ const Sidebar = () => {
   const acknowledgeForbiddenObject = () => {
     setForbiddenObjectNotice(null);
     // If the phone / book is still in view, it counts as a new sighting
-    // (after 2 more checks) and the test is submitted.
+    // (after 2 more checks) and uses up the next warning.
     const state = objectStateRef.current || {};
     Object.keys(state).forEach((key) => {
       state[key].incident = false;
@@ -1027,23 +1232,23 @@ const Sidebar = () => {
   // so this function deliberately ignores repeated detections until the number
   // of visible faces goes below 2 again.
   // Nobody was seen in the camera for 4 seconds.
-  // 1st and 2nd time: the test is paused until the student sits back.
-  // 3rd time: the test is submitted automatically.
+  // 1st to 3rd time: the test is paused until the student sits back.
+  // 4th time: the test is submitted automatically.
   const handleNoPerson = async () => {
     const count = noPersonCountRef.current + 1;
     noPersonCountRef.current = count;
     addDeviceEvent("no_face", `No person seen in the camera for 4 seconds (time ${count})`);
 
-    if (count < 3) {
+    if (count <= MAX_NO_PERSON_WARNINGS) {
       setDeviceWarning("");
       setNoPersonNotice({
         final: false,
-        text: `No person is visible in the camera, so the test is paused. Please sit in front of the camera. This is warning ${count} of 2. If it happens one more time, your test will be submitted automatically. This has been recorded.`,
+        text: `No person is visible in the camera, so the test is paused. Please sit in front of the camera. This is warning ${count} of ${MAX_NO_PERSON_WARNINGS}. ${afterWarningText(count, MAX_NO_PERSON_WARNINGS)} This has been recorded.`,
       });
       return;
     }
 
-    // 3rd time: lock everything and submit
+    // One time more than the allowed warnings: lock everything and submit
     hasAutoSubmittedRef.current = true;
     autoSubmissionInProgressRef.current = true;
     setShowNavigationWarning(false);
@@ -1088,12 +1293,9 @@ const Sidebar = () => {
     setMultiplePeopleWarningCount(nextWarningCount);
 
     if (nextWarningCount <= MAX_MULTIPLE_PEOPLE_WARNINGS) {
-      const warningsLeft = MAX_MULTIPLE_PEOPLE_WARNINGS - nextWarningCount;
       setMultiplePeopleWarningMessage(
         `⚠️ Warning ${nextWarningCount} of ${MAX_MULTIPLE_PEOPLE_WARNINGS}: Multiple people detected. Please ensure only the candidate is visible. ` +
-          (warningsLeft > 0
-            ? `You have ${warningsLeft} more warning${warningsLeft === 1 ? "" : "s"} before your test is submitted automatically.`
-            : "This was your last warning. If it happens again, your test will be submitted automatically.")
+          afterWarningText(nextWarningCount, MAX_MULTIPLE_PEOPLE_WARNINGS)
       );
       setShowMultiplePeopleWarning(true);
 
@@ -2104,10 +2306,7 @@ const Sidebar = () => {
             ? Math.round((correct / totalQuestions) * 100)
             : 0,
         timeTaken: finalElapsedTime,
-        questionTimes: questions.map((_, index) => ({
-          questionNumber: index + 1,
-          timeTaken: questionTimesRef.current[index] || 0,
-        })),
+        questionTimes: buildQuestionTimes(questions, questionTimesRef.current),
         startDate: new Date(),
         screenViolations: screenViolationCountRef.current,
         submissionReason: "time_up",
@@ -2429,7 +2628,6 @@ const Sidebar = () => {
       try {
         const data = await request("/admin/quizzes/student");
 
-        console.log("REAL DB:", data);
 
         const formatted = {};
         const techList = [];
@@ -2564,6 +2762,17 @@ const Sidebar = () => {
     // The server only returns quizzes to signed-in users, so load them
     // once Clerk reports the user as signed in (and again after login).
     if (isSignedIn) loadQuizzes();
+  }, [isSignedIn]);
+
+  // Tell the server a student signed in (for the admin overview numbers).
+  // The server counts it once per 30 minutes; a failure is ignored.
+  // An empty object {} is sent on purpose: with no body the request carried the
+  // text "null", which the server refused with 400 Bad Request.
+  useEffect(() => {
+    if (isSignedIn) {
+      request("/analytics/signin", "POST", {}).catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSignedIn]);
 
   // Persist to localStorage whenever relevant state changes (global progressByTech managed by persist helper)
@@ -2981,6 +3190,9 @@ const Sidebar = () => {
       saveTimerState();
       stopTimer();
     }
+    // Tell the server which class this student chose (used for the
+    // "signed in for this class" numbers in the admin Overview).
+    request("/analytics/class-chosen", "POST", { grade: groupId }).catch(() => {});
     setSelectedTech(groupId);
     selectLevelFor(groupId, "default");
   };
@@ -3465,12 +3677,12 @@ const Sidebar = () => {
                     lastEarphoneAtRef.current = Date.now();
                     addDeviceEvent("earphone_connected", label);
                     // Strict rule: connecting earphones counts like leaving the
-                    // test screen. 2 warnings, then the 3rd submits the test.
+                    // test screen. 3 warnings, then the 4th submits the test.
                     const used = registerScreenViolation("earphone");
                     setDeviceWarning(
                       used >= MAX_SCREEN_VIOLATIONS
-                        ? "Earphones, headphones and headsets are not allowed. This was your last warning, so your test is being submitted."
-                        : `Earphones, headphones and headsets are not allowed during the test. Please remove them now. This is warning ${used} of ${MAX_SCREEN_VIOLATIONS - 1}; one more violation will submit your test automatically.`
+                        ? "Earphones, headphones and headsets are not allowed. You have used all your warnings, so your test is being submitted."
+                        : `Earphones, headphones and headsets are not allowed during the test. Please remove them now. This is warning ${used} of ${MAX_SCREEN_VIOLATIONS - 1}. ${afterWarningText(used, MAX_SCREEN_VIOLATIONS - 1)}`
                     );
                   }
                   return;
@@ -3540,8 +3752,8 @@ const Sidebar = () => {
 
   // ---------- Screenshot keys ----------
   // The browser cannot block a screenshot, but it can see the key press.
-  // 1st and 2nd time: warning only, the test keeps running.
-  // 3rd time: the test is submitted automatically.
+  // 1st to 3rd time: warning only, the test keeps running.
+  // 4th time: the test is submitted automatically.
   const handleScreenshotAttempt = async (detail) => {
     if (hasAutoSubmittedRef.current || autoSubmissionInProgressRef.current) return;
 
@@ -3555,15 +3767,15 @@ const Sidebar = () => {
     screenshotCountRef.current = count;
     addDeviceEvent("screenshot_attempt", `${detail} (time ${count})`);
 
-    if (count < 3) {
+    if (count <= MAX_SCREENSHOT_WARNINGS) {
       setScreenshotNotice({
         final: false,
-        text: `You are taking a screenshot and this has been recorded. This is warning ${count} of 2. If you do it one more time, your test will be submitted automatically.`,
+        text: `You are taking a screenshot and this has been recorded. This is warning ${count} of ${MAX_SCREENSHOT_WARNINGS}. ${afterWarningText(count, MAX_SCREENSHOT_WARNINGS)}`,
       });
       return;
     }
 
-    // 3rd time: lock everything and submit
+    // One time more than the allowed warnings: lock everything and submit
     hasAutoSubmittedRef.current = true;
     autoSubmissionInProgressRef.current = true;
     setShowNavigationWarning(false);
@@ -3682,7 +3894,7 @@ const Sidebar = () => {
         return;
       }
 
-      // Screenshot keys: warn (3rd time submits)
+      // Screenshot keys: 3 warnings, the 4th time submits
       const shot = getScreenshotShortcut(e);
       if (shot) {
         e.preventDefault();
@@ -3985,10 +4197,7 @@ const Sidebar = () => {
             ? Math.round((correct / totalQuestions) * 100)
             : 0,
         timeTaken: finalElapsedTime,
-        questionTimes: questions.map((_, index) => ({
-          questionNumber: index + 1,
-          timeTaken: questionTimesRef.current[index] || 0,
-        })),
+        questionTimes: buildQuestionTimes(questions, questionTimesRef.current),
         startDate: new Date(),
         screenViolations: screenViolationCountRef.current,
         submissionReason,
@@ -4098,7 +4307,7 @@ const Sidebar = () => {
   }, [isQuizStarted, isSubmitted, reviewMode]);
 
   // Counts one screen violation (tab switch, window switch or leaving full
-  // screen). The first 2 warn, the 3rd automatically submits the test.
+  // screen). The first 3 warn, the 4th automatically submits the test.
   const registerScreenViolation = (source) => {
     // A blocked second tab must not count violations or submit the test.
     if (sessionLostRef.current) return screenViolationCountRef.current;
@@ -4145,7 +4354,7 @@ const Sidebar = () => {
     return nextCount;
   };
 
-  // Anti-navigation: first 2 exits warn, 3rd exit auto-submits the test.
+  // Anti-navigation: first 3 exits warn, 4th exit auto-submits the test.
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (
@@ -4737,6 +4946,7 @@ const Sidebar = () => {
               Thank you for completing the test, {getStudentDetails().name || "Student"}.
               Your responses have been recorded securely. You may now close this window.
             </p>
+            <FeedbackForm grade={selectedTech} />
             {ALLOW_RETAKE_FOR_TESTING && (
               <button
                 type="button"
@@ -5477,8 +5687,12 @@ const Sidebar = () => {
                             items: [
                               "The test opens in full screen. Do not exit full screen.",
                               "Do not switch to another tab or window.",
-                              "If you leave full screen or switch tabs, you get a warning. You get 2 warnings. On the 3rd time, your test is submitted automatically.",
-                              "If more than one person is seen in the camera, you get a warning. If it happens again, your test is submitted automatically.",
+                              `If you leave full screen or switch tabs, you get a warning. You get ${WARNINGS_BEFORE_AUTO_SUBMIT} warnings. On the ${WARNINGS_BEFORE_AUTO_SUBMIT + 1}th time, your test is submitted automatically.`,
+                              `If more than one person is seen in the camera, you get ${WARNINGS_BEFORE_AUTO_SUBMIT} warnings. On the ${WARNINGS_BEFORE_AUTO_SUBMIT + 1}th time, your test is submitted automatically.`,
+                              `If a phone or book is seen in the camera, you get ${WARNINGS_BEFORE_AUTO_SUBMIT} warnings. On the ${WARNINGS_BEFORE_AUTO_SUBMIT + 1}th time, your test is submitted automatically.`,
+                              `If nobody is seen in the camera, the test pauses and you get ${WARNINGS_BEFORE_AUTO_SUBMIT} warnings. On the ${WARNINGS_BEFORE_AUTO_SUBMIT + 1}th time, your test is submitted automatically.`,
+                              `Do not take screenshots. You get ${WARNINGS_BEFORE_AUTO_SUBMIT} warnings. On the ${WARNINGS_BEFORE_AUTO_SUBMIT + 1}th time, your test is submitted automatically.`,
+                              "Do not connect earphones, headphones or a headset. It counts like leaving the test screen.",
                             ],
                           },
                         ];
@@ -5956,9 +6170,11 @@ const Sidebar = () => {
             </p>
             {screenViolationCount > 0 && (
               <p className="mt-3 text-xs font-medium text-slate-500">
-                Warnings used: {Math.min(screenViolationCount, MAX_SCREEN_VIOLATIONS - 1)} of {MAX_SCREEN_VIOLATIONS - 1}.
-                If you leave the test screen one more time, your test will be
-                submitted automatically.
+                Warnings used: {Math.min(screenViolationCount, MAX_SCREEN_VIOLATIONS - 1)} of {MAX_SCREEN_VIOLATIONS - 1}.{" "}
+                {afterWarningText(
+                  Math.min(screenViolationCount, MAX_SCREEN_VIOLATIONS - 1),
+                  MAX_SCREEN_VIOLATIONS - 1
+                )}
               </p>
             )}
             <button
@@ -5987,7 +6203,7 @@ const Sidebar = () => {
               </h3>
             </div>
             <p className="text-slate-600 text-sm leading-relaxed">
-              You left the quiz screen. This is warning {screenViolationCount} of {MAX_SCREEN_VIOLATIONS - 1}. If you leave the quiz screen one more time, your test will be submitted automatically.
+              You left the quiz screen. This is warning {screenViolationCount} of {MAX_SCREEN_VIOLATIONS - 1}. {afterWarningText(screenViolationCount, MAX_SCREEN_VIOLATIONS - 1)}
             </p>
             <p className="mt-3 text-xs font-medium text-slate-500">
               Screen violations: {screenViolationCount}/{MAX_SCREEN_VIOLATIONS}
