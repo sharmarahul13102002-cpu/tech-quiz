@@ -102,9 +102,11 @@ const afterWarningText = (used, total) =>
     ? "This was your last warning. If it happens again, your test will be submitted automatically."
     : `You have ${total - used} more warning${total - used === 1 ? "" : "s"} before your test is submitted automatically.`;
 
-// TIMER SWITCH: false = timer hidden and the test is NOT auto-submitted when
-// time ends. Change to true to bring the timer back.
-const SHOW_TIMER = false;
+// TIMER SWITCH: true = the green "Time Remaining" timer is shown and the test
+// is submitted automatically when the time ends. The time is the "time limit"
+// (minutes) saved on each class's quiz in the admin Quiz Creation page.
+// Change to false to hide the timer and stop auto-submit.
+const SHOW_TIMER = true;
 
 // Must be the same version as the installed @mediapipe/tasks-vision package
 // (check with: npm ls @mediapipe/tasks-vision). Installed: 1.0.1

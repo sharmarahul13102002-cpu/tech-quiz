@@ -159,7 +159,9 @@ const markQuestions = (result, quiz) => {
 const latestPerStudent = (rows) => {
   const map = new Map();
   rows.forEach((r) => {
-    const key = r.userId || r.email || r.studentName || String(r._id);
+    // one report card per student per class: the same e-mail can have a 1-2 card and a 3-4 card
+    const who = r.userId || r.email || r.studentName || String(r._id);
+    const key = `${who}|${String(r.grade || "").trim().toLowerCase()}`;
     const prev = map.get(key);
     const at = new Date(r.createdAt || r.startDate || 0).getTime() || 0;
     const prevAt = prev ? new Date(prev.createdAt || prev.startDate || 0).getTime() || 0 : -1;
@@ -565,7 +567,7 @@ export default function ReportCard({ results = [], quizzes = [] }) {
           </button>
         </div>
         <p className="mt-2 text-xs text-gray-500">
-          If a student took the test more than once, the latest attempt is shown. In the print window, choose "Save as PDF".
+          If a student took the same class test more than once, the latest attempt of that class is shown. A student who took more than one class gets one card for each class. In the print window, choose "Save as PDF".
         </p>
       </div>
 

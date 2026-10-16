@@ -8,8 +8,12 @@ export const getStats = async (req, res) => {
             return res.status(401).json({ message: "Unauthorized" });
         }
 
-        const totalUsers = await User.countDocuments();
+        // Admin accounts are not students, so they are left out of both counts.
+        // This matches the Registered number in the Overview section.
+        const studentsOnly = { role: { $ne: "admin" } };
+        const totalUsers = await User.countDocuments(studentsOnly);
         const loggedInUsers = await User.countDocuments({
+            ...studentsOnly,
             isLoggedIn: true
         });
         res.json({
