@@ -34,6 +34,72 @@ const imageSrc = (url) =>
    CSV PARSER
    ========================================================= */
 
+
+/* =========================================================
+   PICTURE + FLASH CARD helpers
+   Image        = link to a picture shown above the question
+   Flash_Items  = the numbers of a sequence, shown ALL TOGETHER, then hidden
+   Flash_Seconds= seconds the whole sequence stays on the screen (default 2)
+   Timed_Seconds= for a "solve all within 90 seconds" screen: the questions
+                  appear after Start, stay this many seconds, then disappear
+   ========================================================= */
+const IMAGE_LINK_OK = (v) => !v || /^https?:\/\/\S+$/i.test(v) || /^\/\S+$/.test(v);
+
+const parseFlashItems = (raw) =>
+  String(raw || "")
+    .split(/[,|;\n]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+// Small box in the admin preview: shows the picture and/or the flash numbers
+// of a question, so the admin can check them before saving the quiz.
+const QuestionExtras = ({ q }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+  const hasFlash = !!(q && q.flashItems && q.flashItems.length > 0);
+  const hasTimed = !!(q && q.timedSeconds > 0);
+  if (!q || (!q.image && !hasFlash && !hasTimed)) return null;
+  const isWebLink = /^https?:\/\//i.test(q.image || "");
+  return (
+    <div className="mb-3 space-y-2">
+      {q.image && isWebLink && !imgFailed && (
+        <img
+          src={q.image}
+          alt="Question picture"
+          className="max-h-56 max-w-full rounded-lg border border-gray-200 bg-white object-contain"
+          onError={() => setImgFailed(true)}
+        />
+      )}
+      {q.image && (imgFailed || !isWebLink) && (
+        <p className="text-xs text-rose-600">
+          Picture: {q.image}{" "}
+          {isWebLink
+            ? "(could not be loaded - please check the link)"
+            : "(a file on the quiz site)"}
+        </p>
+      )}
+      {hasTimed && (
+        <div className="inline-flex items-center gap-2 rounded-lg bg-sky-50 px-3 py-1.5 text-sm text-sky-800">
+          <Clock size={16} />
+          <span className="font-semibold">Timed:</span>
+          <span>
+            shown for {q.timedSeconds}s after Start, then hidden
+          </span>
+        </div>
+      )}
+      {hasFlash && (
+        <div className="inline-flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-1.5 text-sm text-amber-800">
+          <Clock size={16} />
+          <span className="font-semibold">Flash cards:</span>
+          <span>{q.flashItems.join(", ")}</span>
+          <span className="text-amber-600">
+            (all numbers together for {q.flashSeconds || 2}s, shown once)
+          </span>
+        </div>
+      )}
+    </div>
+  );
+};
+
 function parseCSVText(csvText) {
   const rows = [];
 
@@ -545,6 +611,46 @@ const Dashboard = () => {
         h === "shared question"
     );
 
+    /* OPTIONAL columns:
+       Image         = link to a picture shown above the question
+       Flash_Items   = the sequence of numbers (for example 4, 7, 2),
+                       shown all together on the test screen, then hidden
+       Flash_Seconds = seconds the whole sequence stays (blank = 2) */
+    const imageColumnIndex = header.findIndex(
+      (h) =>
+        h === "image" ||
+        h === "image url" ||
+        h === "image link" ||
+        h === "picture" ||
+        h === "picture url" ||
+        h === "picture link" ||
+        h === "question image"
+    );
+
+    const flashItemsColumnIndex = header.findIndex(
+      (h) =>
+        h === "flash items" ||
+        h === "flash numbers" ||
+        h === "flash cards" ||
+        h === "flash"
+    );
+
+    const timedSecondsColumnIndex = header.findIndex(
+      (h) =>
+        h === "timed seconds" ||
+        h === "show seconds" ||
+        h === "challenge seconds" ||
+        h === "display seconds"
+    );
+
+    const flashSecondsColumnIndex = header.findIndex(
+      (h) =>
+        h === "flash seconds" ||
+        h === "flash time" ||
+        h === "flash sec" ||
+        h === "seconds per number"
+    );
+
     /* =====================================================
        OPTION COLUMN DETECTION
        Supports:
@@ -702,6 +808,17 @@ const Dashboard = () => {
           excludedIndexes.add(groupTextColumnIndex);
         }
 
+        [
+          imageColumnIndex,
+          flashItemsColumnIndex,
+          flashSecondsColumnIndex,
+          timedSecondsColumnIndex,
+        ].forEach(
+          (ix) => {
+            if (ix !== -1) excludedIndexes.add(ix);
+          }
+        );
+
         options = row
           .map((value, index) => ({
             value: String(value || "").trim(),
@@ -747,6 +864,35 @@ const Dashboard = () => {
           ? String(row[groupTextColumnIndex] || "").trim()
           : "";
 
+      const image =
+        imageColumnIndex !== -1
+          ? String(row[imageColumnIndex] || "").trim()
+          : "";
+
+      const flashItems =
+        flashItemsColumnIndex !== -1
+          ? parseFlashItems(row[flashItemsColumnIndex])
+          : [];
+
+      let flashSeconds = 0;
+      if (flashItems.length > 0) {
+        const n = Number(
+          flashSecondsColumnIndex !== -1
+            ? String(row[flashSecondsColumnIndex] || "").trim()
+            : ""
+        );
+        flashSeconds = Number.isFinite(n) && n > 0 ? Math.min(30, n) : 2;
+      }
+
+      const timedRaw =
+        timedSecondsColumnIndex !== -1
+          ? Number(String(row[timedSecondsColumnIndex] || "").trim())
+          : 0;
+      const timedSeconds =
+        Number.isFinite(timedRaw) && timedRaw > 0
+          ? Math.min(900, Math.round(timedRaw))
+          : 0;
+
       console.log(`CSV ROW ${i}:`, {
         question,
         questionType,
@@ -771,6 +917,10 @@ const Dashboard = () => {
             "",
           group,
           groupText,
+          image,
+          flashItems,
+          flashSeconds,
+          timedSeconds,
         });
 
         continue;
@@ -818,6 +968,10 @@ const Dashboard = () => {
             "",
           group,
           groupText,
+          image,
+          flashItems,
+          flashSeconds,
+          timedSeconds,
         });
 
         continue;
@@ -1030,6 +1184,10 @@ const Dashboard = () => {
         answerText,
         group,
         groupText,
+        image,
+        flashItems,
+        flashSeconds,
+        timedSeconds,
       });
     }
 
@@ -1056,6 +1214,33 @@ const Dashboard = () => {
         message: "No valid questions found in CSV",
       });
 
+      return;
+    }
+
+    // Picture links and flash numbers must be usable
+    const badImage = parsedQuestions.findIndex((q) => !IMAGE_LINK_OK(q.image));
+    if (badImage !== -1) {
+      setToast({
+        show: true,
+        type: "error",
+        message: `Question ${badImage + 1}: the picture link must start with https:// (found: ${parsedQuestions[badImage].image})`,
+      });
+      return;
+    }
+
+    const badFlash = parsedQuestions.findIndex(
+      (q) =>
+        q.flashItems.length > 0 &&
+        (q.type !== "short_answer" ||
+          q.flashItems.length > 20 ||
+          q.flashItems.some((x) => x.length > 12))
+    );
+    if (badFlash !== -1) {
+      setToast({
+        show: true,
+        type: "error",
+        message: `Question ${badFlash + 1}: flash numbers only work for Short Answer questions (up to 20 numbers)`,
+      });
       return;
     }
 
@@ -1095,7 +1280,17 @@ const Dashboard = () => {
       type: "success",
       message:
         `${parsedQuestions.length} questions loaded successfully ` +
-        `(${mcqCount} MCQ, ${shortAnswerCount} Short Answer)` +
+        `(${mcqCount} MCQ, ${shortAnswerCount} Short Answer` +
+        (parsedQuestions.some((q) => q.image)
+          ? `, ${parsedQuestions.filter((q) => q.image).length} with a picture`
+          : "") +
+        (parsedQuestions.some((q) => q.flashItems.length)
+          ? `, ${parsedQuestions.filter((q) => q.flashItems.length).length} flash card`
+          : "") +
+        (parsedQuestions.some((q) => q.timedSeconds)
+          ? `, ${parsedQuestions.filter((q) => q.timedSeconds).length} timed`
+          : "") +
+        `)` +
         (screenCount !== parsedQuestions.length
           ? ` - shown on ${screenCount} test screens`
           : ""),
@@ -1905,7 +2100,10 @@ const Dashboard = () => {
                     >
                       Supports MCQ and Short Answer questions.
                       MCQ uses 4 options; Short Answer uses a
-                      text answer.
+                      text answer. Optional columns: Image (picture
+                      link), Flash_Items (a sequence of numbers shown
+                      together for a few seconds), Flash_Seconds and
+                      Timed_Seconds (questions shown only for that long).
                     </p>
                   </div>
 
@@ -2182,6 +2380,8 @@ const Dashboard = () => {
                                       {part.question}
                                     </p>
 
+                                    <QuestionExtras q={part} />
+
                                     {part.type === "mcq" ? (
                                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                         {part.options.map((opt, oi) => (
@@ -2285,6 +2485,8 @@ const Dashboard = () => {
                               {q.question}
                             </h4>
                           </div>
+
+                          <QuestionExtras q={q} />
 
                           {/* MCQ PREVIEW */}
 

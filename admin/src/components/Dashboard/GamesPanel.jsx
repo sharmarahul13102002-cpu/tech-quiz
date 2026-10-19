@@ -6,7 +6,7 @@ import { useApi } from "../../services/api/api.js";
 /* =========================================================
    SPEED MATH GAMES (admin only)
    Shows everyone who signed in on the games website
-   (name, email, mobile) and how many times they played
+   (name and email) and how many times they played
    each game. Free plays are 5 per game.
    ========================================================= */
 
@@ -97,7 +97,7 @@ const GamesPanel = () => {
           const row = {
             Name: l.name,
             Email: l.email,
-            Mobile: l.mobile,
+            Mobile: l.mobile || "",
             "Signed up": fmtDate(l.createdAt),
             "Last seen": fmtDate(l.lastSeenAt),
           };
@@ -169,7 +169,7 @@ const GamesPanel = () => {
         {data ? (
           <>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <StatCard label="People signed in" value={t.people} hint="Name, email and mobile given" />
+              <StatCard label="People signed in" value={t.people} hint="Name and email given" />
               <StatCard label="Total plays" value={t.totalPlays} hint="All games together" />
               <StatCard label={`Reached ${freePlays} plays`} value={t.reachedLimit} hint="Used all free plays of a game" />
               <StatCard label="Signed in, never played" value={t.neverPlayed} hint="Filled the form only" />
@@ -216,7 +216,7 @@ const GamesPanel = () => {
                     <input
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Search name, email or mobile"
+                      placeholder="Search name or email"
                       className="w-64 rounded-lg border border-gray-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-indigo-500"
                     />
                   </div>
@@ -232,7 +232,7 @@ const GamesPanel = () => {
                       <tr>
                         <th className="px-4 py-3">Name</th>
                         <th className="px-4 py-3">Email</th>
-                        <th className="px-4 py-3">Mobile</th>
+                        <th className="px-4 py-3">Mobile (older sign-ins)</th>
                         <th className="px-4 py-3">Signed up</th>
                         <th className="px-4 py-3">Plays per game</th>
                         <th className="px-4 py-3 text-right">Total</th>
@@ -243,7 +243,7 @@ const GamesPanel = () => {
                         <tr key={l.id} className="align-top">
                           <td className="px-4 py-3 font-medium text-gray-800">{l.name}</td>
                           <td className="px-4 py-3 text-gray-600">{l.email}</td>
-                          <td className="px-4 py-3 text-gray-600">{l.mobile}</td>
+                          <td className="px-4 py-3 text-gray-600">{l.mobile || "—"}</td>
                           <td className="px-4 py-3 whitespace-nowrap text-gray-500">{fmtDate(l.createdAt)}</td>
                           <td className="px-4 py-3">
                             {Object.keys(l.plays || {}).length === 0 ? (

@@ -305,6 +305,231 @@ const FEEDBACK_OPTIONS = {
   ],
 };
 
+// ---------------------------------------------------------------
+// PICTURE OF A QUESTION
+// A question can have a picture (the "Image" column of the CSV). It is shown
+// above the answer. If the picture cannot be loaded the student is told, so
+// nobody is left looking at a question without its picture.
+// ---------------------------------------------------------------
+const QuestionImage = ({ src }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src) return null;
+
+  if (failed) {
+    return (
+      <p className="my-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">
+        The picture for this question could not be loaded. Please check your
+        internet and refresh the page.
+      </p>
+    );
+  }
+
+  return (
+    <div className="my-4 flex justify-center">
+      <img
+        src={src}
+        alt="Picture for this question"
+        draggable={false}
+        onError={() => setFailed(true)}
+        className="max-h-96 max-w-full rounded-xl border border-slate-200 bg-white object-contain p-2"
+      />
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------
+// FLASH CARDS (memory question)
+// The WHOLE sequence of numbers is shown together, all at once, for `seconds`
+// seconds (2 by default) and only ONCE. Then it disappears and the answer box
+// opens. "seen" is saved by the test screen as soon as Start is pressed, so
+// refreshing or coming back to the question never shows the numbers again.
+// `children` is the answer box; it stays hidden until the numbers are gone.
+// ---------------------------------------------------------------
+const FlashCards = ({ items, seconds, seen, disabled, locked, onStart, children }) => {
+  const secs = Math.max(1, Number(seconds) || 2);
+  const list = Array.isArray(items) ? items : [];
+  const [phase, setPhase] = useState("idle"); // idle | ready | show | done
+  const timers = useRef([]);
+
+  useEffect(
+    () => () => {
+      timers.current.forEach(clearTimeout);
+      timers.current = [];
+    },
+    [],
+  );
+
+  // After the test is submitted (or in review) there is nothing to flash.
+  if (locked || list.length === 0) return children;
+
+  const answerOpen = phase === "done" || (phase === "idle" && seen);
+
+  const start = () => {
+    if (disabled || seen || phase !== "idle") return;
+    onStart();
+    setPhase("ready");
+    timers.current.push(
+      setTimeout(() => {
+        setPhase("show");
+        timers.current.push(setTimeout(() => setPhase("done"), secs * 1000));
+      }, 900),
+    );
+  };
+
+  if (answerOpen) {
+    return (
+      <div className="w-full space-y-3">
+        <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          {phase === "done"
+            ? "The numbers are hidden now. "
+            : "The numbers were already shown and cannot be shown again. "}
+          Write the numbers the way the question asks, with a{" "}
+          <b>comma after each number</b> - for example{" "}
+          <b>12, 30, 5</b> (this is only an example).
+        </p>
+        {children}
+      </div>
+    );
+  }
+
+  if (phase === "idle") {
+    return (
+      <div className="w-full rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 px-5 py-6 text-center">
+        <p className="text-base font-semibold text-slate-800">Memory question</p>
+        <p className="mx-auto mt-1 max-w-md text-sm text-slate-600">
+          {list.length} numbers will appear together for {secs}{" "}
+          {secs === 1 ? "second" : "seconds"} and then disappear. You can watch
+          them only once, so look carefully.
+        </p>
+        <button
+          type="button"
+          onClick={start}
+          disabled={disabled}
+          className="mt-4 rounded-xl bg-green-600 px-8 py-3 text-base font-bold text-white shadow transition hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+        >
+          Start
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="flex w-full flex-col items-center justify-center rounded-2xl px-5 py-6 text-center text-white"
+      style={{
+        minHeight: 190,
+        background: "linear-gradient(135deg, #16A34A 0%, #22C55E 100%)",
+      }}
+    >
+      {phase === "ready" && <p className="text-3xl font-extrabold">Get ready...</p>}
+      {phase === "show" && (
+        <>
+          <p
+            className="text-5xl font-extrabold leading-tight"
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "center",
+              columnGap: 28,
+              rowGap: 8,
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {list.map((n, i) => (
+              <span key={i}>{n}</span>
+            ))}
+          </p>
+          <div className="mt-4 h-1.5 w-2/3 overflow-hidden rounded-full bg-white/30">
+            <div
+              className="h-full rounded-full bg-white"
+              style={{ animation: `flashbar ${secs}s linear forwards` }}
+            />
+          </div>
+          <style>{"@keyframes flashbar{from{width:100%}to{width:0%}}"}</style>
+        </>
+      )}
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------
+// TIMED CHALLENGE (for example "solve all 6 within 90 seconds")
+// The questions of the screen stay hidden until the student presses Start,
+// are shown for `seconds` seconds with a countdown, and then disappear. The
+// answers typed so far stay saved. The start time is kept (in the browser), so
+// refreshing the page or leaving the screen does not restart the countdown.
+// `children` is the normal question area of the screen.
+// ---------------------------------------------------------------
+const TimedChallenge = ({ seconds, startedAt, disabled, locked, onStart, children }) => {
+  const secs = Number(seconds) || 0;
+  const [, setTick] = useState(0); // only used to redraw the countdown
+
+  useEffect(() => {
+    if (!startedAt) return undefined;
+    const id = setInterval(() => setTick((n) => n + 1), 250);
+    return () => clearInterval(id);
+  }, [startedAt]);
+
+  // Not a timed screen, or the test is over (review): show the questions.
+  if (secs <= 0 || locked) return children;
+
+  if (!startedAt) {
+    return (
+      <div className="w-full rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 px-5 py-6 text-center">
+        <p className="text-base font-semibold text-slate-800">Timed challenge</p>
+        <p className="mx-auto mt-1 max-w-md text-sm text-slate-600">
+          When you press Start, the questions appear and the countdown begins.
+          You have {secs} seconds. When the time is over, the questions
+          disappear and your answers are saved.
+        </p>
+        <button
+          type="button"
+          onClick={onStart}
+          disabled={disabled}
+          className="mt-4 rounded-xl bg-green-600 px-8 py-3 text-base font-bold text-white shadow transition hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+        >
+          Start
+        </button>
+      </div>
+    );
+  }
+
+  const left = Math.max(0, Math.ceil((startedAt + secs * 1000 - Date.now()) / 1000));
+
+  if (left <= 0) {
+    return (
+      <div className="w-full rounded-2xl border border-amber-200 bg-amber-50 px-5 py-6 text-center">
+        <p className="text-base font-semibold text-amber-900">Time is up!</p>
+        <p className="mt-1 text-sm text-amber-800">
+          The questions are hidden now. Your answers are saved. Press Next to continue.
+        </p>
+      </div>
+    );
+  }
+
+  const mm = String(Math.floor(left / 60)).padStart(2, "0");
+  const ss = String(left % 60).padStart(2, "0");
+  return (
+    <div className="w-full space-y-4">
+      <div
+        className="flex items-center justify-between rounded-xl px-4 py-3 text-white"
+        style={{ background: left <= 10 ? "#e11d48" : "linear-gradient(135deg, #16A34A 0%, #22C55E 100%)" }}
+      >
+        <span className="text-sm font-semibold uppercase tracking-wide">Time left for this challenge</span>
+        <span className="text-2xl font-extrabold" style={{ fontVariantNumeric: "tabular-nums" }}>
+          {mm}:{ss}
+        </span>
+      </div>
+      {children}
+    </div>
+  );
+};
+
 const FeedbackForm = ({ grade }) => {
   const { request } = useApi();
   const doneKey = `techFeedbackDone:${grade || ""}`;
@@ -543,6 +768,79 @@ const Sidebar = () => {
 
   // IMPORTANT: keep quiz progress isolated per Clerk user.
   const STORAGE_KEY = `techQuizMasterProgress_${user?.id || "guest"}`;
+
+  // Flash card (memory) questions: which ones have already been shown.
+  // Saved in the browser, so a refresh does not give a second look.
+  const FLASH_KEY = `techFlashSeen_${user?.id || "guest"}`;
+  const [flashSeen, setFlashSeen] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(FLASH_KEY) || "{}") || {};
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      setFlashSeen(JSON.parse(localStorage.getItem(FLASH_KEY) || "{}") || {});
+    } catch {
+      setFlashSeen({});
+    }
+  }, [FLASH_KEY]);
+  const markFlashSeen = (id) =>
+    setFlashSeen((prev) => {
+      const next = { ...prev, [id]: true };
+      try {
+        localStorage.setItem(FLASH_KEY, JSON.stringify(next));
+      } catch {
+        /* storage blocked - the flash still works in this session */
+      }
+      return next;
+    });
+  const clearFlashSeen = () => {
+    setFlashSeen({});
+    try {
+      localStorage.removeItem(FLASH_KEY);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  // Timed challenge screens ("solve all within 90 seconds"): when the student
+  // pressed Start. Saved in the browser so a refresh does not restart the time.
+  const TIMED_KEY = `techTimedStart_${user?.id || "guest"}`;
+  const [timedStarts, setTimedStarts] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(TIMED_KEY) || "{}") || {};
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      setTimedStarts(JSON.parse(localStorage.getItem(TIMED_KEY) || "{}") || {});
+    } catch {
+      setTimedStarts({});
+    }
+  }, [TIMED_KEY]);
+  const markTimedStart = (id) =>
+    setTimedStarts((prev) => {
+      if (prev[id]) return prev;
+      const next = { ...prev, [id]: Date.now() };
+      try {
+        localStorage.setItem(TIMED_KEY, JSON.stringify(next));
+      } catch {
+        /* storage blocked - the countdown still works in this session */
+      }
+      return next;
+    });
+  const clearTimedStarts = () => {
+    setTimedStarts({});
+    try {
+      localStorage.removeItem(TIMED_KEY);
+    } catch {
+      /* ignore */
+    }
+  };
 
   // Student details are collected from the popup. Clerk is used only for authentication.
   const [studentInfo, setStudentInfo] = useState({
@@ -2378,6 +2676,8 @@ const Sidebar = () => {
     questionStartedAtRef.current = now;
     setCurrentQuestion(0);
     setUserAnswers({});
+    clearFlashSeen();
+    clearTimedStarts();
     setCompletedQuestions(new Set());
     setShowResults(false);
     setIsSubmitted(false);
@@ -4559,6 +4859,24 @@ const Sidebar = () => {
       .map((qi) => questions[qi])
       .find((q) => q && String(q.groupText || "").trim())?.groupText || "";
 
+  // Pictures. A picture used by several parts of one screen is shown once
+  // (under the heading); a picture used by one part is shown inside that part.
+  const imageOf = (qi) => String(questions[qi]?.image || "").trim();
+  const imageUseCount = {};
+  currentScreen.forEach((qi) => {
+    const u = imageOf(qi);
+    if (u) imageUseCount[u] = (imageUseCount[u] || 0) + 1;
+  });
+  // Timed challenge: the longest time set on any question of this screen.
+  const timedSecs = Math.max(
+    0,
+    ...currentScreen.map((qi) => Number(questions[qi]?.timedSeconds) || 0),
+  );
+  const timedId = `${selectedTech}:${questions[currentScreen[0]]?._id || currentScreen[0]}`;
+  const screenImages = isGroupedScreen
+    ? Object.keys(imageUseCount).filter((u) => imageUseCount[u] > 1)
+    : [imageOf(currentQuestion)].filter(Boolean);
+
   const score = calculateScore();
   const getPerformanceStatus = () => {
     if (score.percentage >= 90)
@@ -4655,6 +4973,70 @@ const Sidebar = () => {
 
   const answerFeedback = getAnswerFeedback();
 
+  // ---- Fill-in-the-blank questions -------------------------------------
+  // A question whose text has two or more blanks written as ___
+  // (for example "2 + 2 + 2 = ___ groups of ___ = ___") shows a small box
+  // INSIDE the sentence for every blank, so the child types straight into
+  // the blank. The boxes are saved as one answer in the order of the blanks
+  // ("3, 2, 6"); the correct answer in the CSV is written the same way.
+  const blankCountOf = (q) =>
+    Array.isArray(q?.flashItems) && q.flashItems.length > 0
+      ? 0
+      : (String(q?.question || "").match(/_{2,}/g) || []).length;
+
+  const blankValuesOf = (qi) => {
+    const n = blankCountOf(questions[qi]);
+    const parts = String(userAnswers[qi] ?? "").split(",");
+    return Array.from({ length: n }, (_, bi) => (parts[bi] ?? "").trim());
+  };
+
+  const changeBlank = (qi, bi, text) => {
+    const next = blankValuesOf(qi);
+    next[bi] = String(text).replace(/[,;]/g, "").trim();
+    handleShortAnswerChange(
+      next.every((v) => v === "") ? "" : next.join(", "),
+      qi,
+    );
+  };
+
+  // The question line. A normal question is just its text; a fill-in-the-blank
+  // question is its text with a box in place of every ___ .
+  const renderQuestionText = (qi) => {
+    const q = questions[qi];
+    const text = String(q?.question ?? "");
+    if (blankCountOf(q) < 2) return text;
+    const values = blankValuesOf(qi);
+    const locked = !isQuizStarted || isSubmitted || reviewMode;
+    let bi = -1;
+    return text.split(/(_{2,})/).map((piece, pi) => {
+      if (!/^_{2,}$/.test(piece)) return <span key={pi}>{piece}</span>;
+      bi += 1;
+      const idx = bi;
+      return (
+        <input
+          key={pi}
+          type="text"
+          id={`sm-answer-${qi}-${idx}`}
+          name={`sm-answer-${qi}-${idx}`}
+          aria-label={`Blank ${idx + 1}`}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          aria-autocomplete="none"
+          data-lpignore="true"
+          data-1p-ignore="true"
+          inputMode="decimal"
+          value={values[idx]}
+          onChange={(e) => changeBlank(qi, idx, e.target.value)}
+          disabled={locked}
+          placeholder="?"
+          className="mx-1.5 inline-block w-16 rounded-lg border-2 border-indigo-300 bg-white px-1 py-0.5 text-center align-middle text-lg font-bold text-slate-800 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:cursor-not-allowed disabled:bg-slate-100"
+        />
+      );
+    });
+  };
+
   // One answer area: a text box (short answer) or the option buttons (MCQ).
   // qi = the question position. On a screen with several parts this is called
   // once for each part, so every part has its own box.
@@ -4676,11 +5058,20 @@ const Sidebar = () => {
       const shortIsCorrect =
         currentAnswer.trim() !== "" && answersMatch(currentAnswer, shortCorrectAll);
 
-      return (
+      const blankCount = blankCountOf(q);
+
+      const answerBox = (
         <div className="w-full space-y-3">
-          <label className="block text-sm font-semibold text-slate-700">
-            Your Answer
-          </label>
+          {blankCount >= 2 ? (
+            <p className="text-sm font-semibold text-slate-600">
+              Type a number in every empty box above.
+            </p>
+          ) : (
+            <label className="block text-sm font-semibold text-slate-700">
+              Your Answer
+            </label>
+          )}
+          {blankCount >= 2 ? null : (
           <input
             type="text"
             id={`sm-answer-${qi}`}
@@ -4698,6 +5089,7 @@ const Sidebar = () => {
             placeholder="Enter your answer..."
             className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-800 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100 disabled:cursor-not-allowed"
           />
+          )}
 
           {reviewMode && (
             <div className={`rounded-lg px-4 py-3 text-sm ${shortIsCorrect ? "bg-emerald-50 text-emerald-700" : currentAnswer.trim() ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-700"}`}>
@@ -4710,6 +5102,26 @@ const Sidebar = () => {
           )}
         </div>
       );
+
+      // Memory question: show the flash numbers first, then the answer box.
+      const flashList = Array.isArray(q.flashItems) ? q.flashItems : [];
+      if (flashList.length > 0) {
+        const flashId = `${selectedTech}:${q._id || qi}`;
+        return (
+          <FlashCards
+            items={flashList}
+            seconds={q.flashSeconds}
+            seen={!!flashSeen[flashId]}
+            disabled={!isQuizStarted}
+            locked={isSubmitted || reviewMode}
+            onStart={() => markFlashSeen(flashId)}
+          >
+            {answerBox}
+          </FlashCards>
+        );
+      }
+
+      return answerBox;
     }
 
     return (
@@ -5884,7 +6296,7 @@ const Sidebar = () => {
                       <h2 className={sidebarStyles.questionTextContainer}>
                         {isGroupedScreen && groupHeading
                           ? groupHeading
-                          : currentQ.question}
+                          : renderQuestionText(currentQuestion)}
                       </h2>
                     </div>
                   </div>
@@ -5910,8 +6322,20 @@ const Sidebar = () => {
                   ) : null}
                 </div>
 
+                {/* Picture(s) of this question */}
+                {screenImages.map((u) => (
+                  <QuestionImage key={u} src={u} />
+                ))}
+
                 {/* Options / Short Answer. A screen with several parts shows one
                     answer box for each part, all on this one screen. */}
+                <TimedChallenge
+                  seconds={timedSecs}
+                  startedAt={timedStarts[timedId]}
+                  disabled={!isQuizStarted}
+                  locked={isSubmitted || reviewMode}
+                  onStart={() => markTimedStart(timedId)}
+                >
                 {isGroupedScreen ? (
                   <div className="w-full space-y-5">
                     {currentScreen.map((qi, k) => {
@@ -5926,7 +6350,7 @@ const Sidebar = () => {
                               <span className="mr-2 text-indigo-600">
                                 ({String.fromCharCode(97 + k)})
                               </span>
-                              {questions[qi]?.question}
+                              {renderQuestionText(qi)}
                             </p>
                             {reviewMode && (
                               <span
@@ -5946,6 +6370,9 @@ const Sidebar = () => {
                               </span>
                             )}
                           </div>
+                          {imageOf(qi) && imageUseCount[imageOf(qi)] === 1 && (
+                            <QuestionImage src={imageOf(qi)} />
+                          )}
                           {renderAnswerBody(qi)}
                         </div>
                       );
@@ -5954,6 +6381,7 @@ const Sidebar = () => {
                 ) : (
                   renderAnswerBody(currentQuestion)
                 )}
+                </TimedChallenge>
 
                 {/* Explanation for review mode */}
                 {reviewMode && !isGroupedScreen && (

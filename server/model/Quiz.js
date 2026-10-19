@@ -76,6 +76,57 @@ const questionSchema = new mongoose.Schema(
             type: String,
             default: "",
             trim: true
+        },
+
+        // A picture shown above the question (the link to the picture, for
+        // example a Cloudinary link). Empty = no picture.
+        image: {
+            type: String,
+            default: "",
+            trim: true,
+            validate: {
+                validator: function (v) {
+                    return !v || /^https?:\/\/\S+$/i.test(v) || /^\/\S+$/.test(v);
+                },
+                message: "The picture link must start with https:// (or with / for a file on the quiz site)"
+            }
+        },
+
+        // FLASH question: this sequence of numbers is shown ALL TOGETHER on the
+        // test screen for flashSeconds seconds (only once), then it disappears
+        // and the student types it from memory. Short Answer questions only.
+        flashItems: {
+            type: [String],
+            default: [],
+            validate: {
+                validator: function (v) {
+                    if (!Array.isArray(v) || v.length === 0) return true;
+                    return (
+                        this.type === "short_answer" &&
+                        v.length <= 20 &&
+                        v.every(x => typeof x === "string" && x.trim() && x.trim().length <= 12)
+                    );
+                },
+                message: "Flash numbers are only for Short Answer questions (at most 20 numbers)"
+            }
+        },
+
+        flashSeconds: {
+            type: Number,
+            default: 0,
+            min: 0,
+            max: 30
+        },
+
+        // TIMED CHALLENGE (for example a "solve all 6 within 90 seconds" screen):
+        // when this is more than 0 the questions of the screen are shown only
+        // after the student presses Start, stay for this many seconds, and then
+        // disappear (the answers typed so far are kept).
+        timedSeconds: {
+            type: Number,
+            default: 0,
+            min: 0,
+            max: 900
         }
     },
 

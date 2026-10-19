@@ -34,7 +34,8 @@ app.use(cors({ origin: corsOrigins }));
 // Webhook must get the raw message, so this line MUST stay above express.json()
 app.use("/api/users/webhook/clerk", express.raw({ type: "application/json" }));
 
-app.use(express.json());
+// 12mb, because an e-mailed report card PDF travels inside the request
+app.use(express.json({ limit: "12mb" }));
 
 app.use(clerkMiddleware());
 

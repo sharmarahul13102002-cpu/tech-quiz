@@ -128,6 +128,10 @@ export const getStudentQuizzes = async (req, res) => {
         options: q.options,
         group: q.group || "",
         groupText: q.groupText || "",
+        image: q.image || "",
+        flashItems: q.flashItems || [],
+        flashSeconds: q.flashSeconds || 0,
+        timedSeconds: q.timedSeconds || 0,
       })),
     }));
 

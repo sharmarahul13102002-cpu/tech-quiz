@@ -7,13 +7,6 @@ const FREE_PLAYS = Number(process.env.GAMES_FREE_PLAYS) || 5;
 
 const clean = (v, max = 100) => String(v ?? "").trim().slice(0, max);
 
-// "+91 98765 43210" -> "9876543210"
-const cleanMobile = (v) => {
-  let d = String(v ?? "").replace(/\D/g, "");
-  if (d.length === 12 && d.startsWith("91")) d = d.slice(2);
-  return d;
-};
-
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const GAME_ID_RE = /^[a-z0-9-]{1,40}$/i;
 
@@ -26,36 +19,33 @@ const playsFor = async (leadId) => {
 
 // ==========================================
 // POST /api/games/register   (no login needed)
-// body: { name, email, mobile }
+// body: { name, email }   (a mobile number is no longer asked)
 //
-// If the same mobile OR the same email was used before, we give back the
+// If the same email was used before, we give back the
 // SAME person - so signing in again never gives fresh free plays.
 // ==========================================
 export const registerLead = async (req, res) => {
   try {
     const name = clean(req.body?.name);
     const email = clean(req.body?.email, 150).toLowerCase();
-    const mobile = cleanMobile(req.body?.mobile);
 
     if (name.length < 2) return res.status(400).json({ message: "Please enter your name" });
     if (!EMAIL_RE.test(email)) return res.status(400).json({ message: "Please enter a valid email" });
-    if (!/^\d{10}$/.test(mobile)) return res.status(400).json({ message: "Please enter a 10-digit mobile number" });
 
-    // Same person? (match on mobile or email; oldest record wins)
-    let lead = await GameLead.findOne({ $or: [{ mobile }, { email }] }).sort({ createdAt: 1 });
+    // Same person? (matched on the email; oldest record wins)
+    let lead = await GameLead.findOne({ email }).sort({ createdAt: 1 });
 
     if (lead) {
       lead.lastSeenAt = new Date();
       await lead.save();
     } else {
-      lead = await GameLead.create({ name, email, mobile });
+      lead = await GameLead.create({ name, email });
     }
 
     res.json({
       leadId: lead._id,
       name: lead.name,
       email: lead.email,
-      mobile: lead.mobile,
       plays: await playsFor(lead._id),
       freePlays: FREE_PLAYS,
     });

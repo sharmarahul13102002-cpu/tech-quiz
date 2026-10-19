@@ -6,7 +6,8 @@ const gameLeadSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
     email: { type: String, required: true, trim: true, lowercase: true, index: true },
-    mobile: { type: String, required: true, trim: true, index: true }, // 10 digits only
+    // Old sign-ins have a 10-digit mobile number. New sign-ins do not ask for one.
+    mobile: { type: String, trim: true, default: "" },
     lastSeenAt: { type: Date, default: Date.now },
   },
   { timestamps: true }

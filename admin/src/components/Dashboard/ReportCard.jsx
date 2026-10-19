@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useApi } from "../../services/api/api.js";
 
 /* =========================================================
    REPORT CARD (one student, one full page, "Classic" design)
@@ -279,7 +280,7 @@ function JourneyChart({ marks, topics }) {
 }
 
 /* ---------- the report page itself ---------- */
-function ReportPage({ result, quiz, marks }) {
+function ReportPage({ result, quiz, marks, statusText, remarks, editable, onToggleMark }) {
   const total = marks.length || Number(result.totalQuestions) || 0;
   const okCount = marks.filter((m) => m === "ok").length;
   const noCount = marks.filter((m) => m === "no").length;
@@ -304,7 +305,10 @@ function ReportPage({ result, quiz, marks }) {
   const avg = total > 0 && totalSec > 0 ? Math.round(totalSec / total) : 0;
 
   const first = String(result.studentName || "The student").trim().split(/\s+/)[0];
-  const status = statusOf(result);
+  const baseStatus = statusOf(result);
+  const status = statusText
+    ? { text: statusText, color: /^completed/i.test(statusText) ? "#2e9e6b" : "#b44e1f" }
+    : baseStatus;
   const when = result.startDate || result.createdAt;
 
   let summary;
@@ -358,6 +362,26 @@ function ReportPage({ result, quiz, marks }) {
           <p style={{ marginTop: 12, fontSize: 14.5, lineHeight: 1.6, color: "#4a5072" }}>{summary}</p>
         </div>
       </div>
+
+      {remarks && String(remarks).trim() && (
+        <div className="sec">
+          <h3>Remarks</h3>
+          <div
+            style={{
+              fontSize: 14.5,
+              lineHeight: 1.6,
+              color: "#4a5072",
+              whiteSpace: "pre-wrap",
+              background: "#f6f7fb",
+              borderRadius: 12,
+              padding: "12px 16px",
+              marginTop: 6,
+            }}
+          >
+            {String(remarks).trim()}
+          </div>
+        </div>
+      )}
 
       {topics.length > 1 && (
         <div className="sec">
@@ -417,7 +441,15 @@ function ReportPage({ result, quiz, marks }) {
             </div>
             <div className="qg">
               {marks.slice(t.from - 1, t.to).map((m, i) => (
-                <div key={i} className={`qb ${m}`}>{t.from + i}</div>
+                <div
+                  key={i}
+                  className={`qb ${m}`}
+                  onClick={editable ? () => onToggleMark(t.from - 1 + i) : undefined}
+                  title={editable ? "Click to change: correct, wrong, not answered" : undefined}
+                  style={editable ? { cursor: "pointer" } : undefined}
+                >
+                  {t.from + i}
+                </div>
               ))}
             </div>
           </div>
@@ -437,12 +469,146 @@ function ReportPage({ result, quiz, marks }) {
   );
 }
 
+/* ---------- PDF (used for the e-mail) ---------- */
+const H2C_URL = "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js";
+const JSPDF_URL = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
+
+const loadScript = (src) =>
+  new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error("Could not load the PDF tool. Check the internet and try again."));
+    document.head.appendChild(s);
+  });
+
+/* Takes a picture of the report card and puts it on one A4 page (the same
+   look as "Download PDF / Print"). Returns the PDF as base64 text. */
+const makePdfBase64 = async (box) => {
+  const card = (box && box.querySelector("#report-card-page")) || box;
+  if (!card) throw new Error("The report card is not on the screen.");
+  if (!window.html2canvas) await loadScript(H2C_URL);
+  if (!window.jspdf) await loadScript(JSPDF_URL);
+  if (document.fonts && document.fonts.ready) {
+    try {
+      await document.fonts.ready;
+    } catch (e) {
+      /* fonts are only for looks */
+    }
+  }
+  const canvas = await window.html2canvas(card, {
+    scale: 2,
+    backgroundColor: "#ffffff",
+    useCORS: true,
+    logging: false,
+    windowWidth: 1200,
+    onclone: (doc) => {
+      const c = doc.getElementById("report-card-page");
+      if (c) {
+        c.style.boxShadow = "none";
+        c.style.borderRadius = "0";
+        c.style.margin = "0";
+      }
+    },
+  });
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pageW = 210;
+  const pageH = 297;
+  let w = pageW;
+  let h = (canvas.height * w) / canvas.width;
+  if (h > pageH) {
+    h = pageH;
+    w = (canvas.width * h) / canvas.height;
+  }
+  pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", (pageW - w) / 2, 0, w, h);
+  return pdf.output("datauristring").split(",")[1];
+};
+
+const EMAIL_OK = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+
+/* The e-mail wording. The words in { } are filled in for each student:
+   {name} {first} {score} {total} {percent} {class}
+   The admin can change this from the "Email to student" panel, so there is
+   normally no need to edit it here. This is only the built-in wording. */
+const DEFAULT_MAIL_SUBJECT = "Speed Math Level Test Report - {name}";
+const DEFAULT_MAIL_BODY = [
+  "Dear {first},",
+  "",
+  "Thank you for taking the Bhanzu Speed Math Level Test. Your report card is attached to this e-mail as a PDF.",
+  "",
+  "Score: {score} out of {total} ({percent}%)",
+  "Class group: {class}",
+  "",
+  "The report card shows how you did in each topic, your strengths, and the areas where a little practice will help the most.",
+  "",
+  "If you have any questions, just reply to this e-mail.",
+  "",
+  "Warm regards,",
+  "Bhanzu Speed Math Team",
+].join("\n");
+
+const fillTemplate = (text, vars) =>
+  String(text || "").replace(/\{(name|first|score|total|percent|class)\}/g, (m, k) =>
+    vars[k] !== undefined ? String(vars[k]) : m
+  );
+
+const timeOf = (r) => {
+  const t = Number(r?.timeTaken);
+  if (t > 0) return Math.round(t);
+  const times = Array.isArray(r?.questionTimes) ? r.questionTimes : [];
+  return Math.round(times.reduce((a, q) => a + (Number(q?.timeTaken) || 0), 0));
+};
+
+const toInputDate = (d) => {
+  const x = new Date(d);
+  if (isNaN(x.getTime())) return "";
+  const m = String(x.getMonth() + 1).padStart(2, "0");
+  const day = String(x.getDate()).padStart(2, "0");
+  return `${x.getFullYear()}-${m}-${day}`;
+};
+
+const FIELD = "w-full rounded-xl border-2 border-gray-200 bg-white px-3 py-2 text-sm outline-none focus:border-[#e5672b]";
+const LABEL = "mb-1 block text-xs font-bold uppercase tracking-wide text-gray-500";
+
 /* ---------- the tab ---------- */
 export default function ReportCard({ results = [], quizzes = [] }) {
+  const { request } = useApi();
   const students = useMemo(() => latestPerStudent(Array.isArray(results) ? results : []), [results]);
   const [search, setSearch] = useState("");
   const [pickedId, setPickedId] = useState("");
   const pageRef = useRef(null);
+
+  // admin edits: kept on this page only, one set per report card.
+  // They do NOT change the saved test result.
+  const [edits, setEdits] = useState({});
+  const [editMode, setEditMode] = useState(false);
+
+  // e-mail panel: null = closed
+  const [mail, setMail] = useState(null);
+  const [mailState, setMailState] = useState({ busy: false, ok: false, msg: "" });
+
+  // the default e-mail wording (built-in, or the one the admin saved), and its editor
+  const [tpl, setTpl] = useState({ subject: DEFAULT_MAIL_SUBJECT, body: DEFAULT_MAIL_BODY, saved: false });
+  const [tplEdit, setTplEdit] = useState(null);
+
+  useEffect(() => {
+    let alive = true;
+    request("/admin/email-template")
+      .then((d) => {
+        if (alive && d && d.body) {
+          setTpl({ subject: d.subject || DEFAULT_MAIL_SUBJECT, body: d.body, saved: true });
+        }
+      })
+      .catch(() => {
+        /* the built-in wording is used */
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // load the card font once
   useEffect(() => {
@@ -468,6 +634,38 @@ export default function ReportCard({ results = [], quizzes = [] }) {
     students[0] ||
     null;
 
+  const chosenId = chosen ? String(chosen._id) : "";
+  const ed = (chosenId && edits[chosenId]) || {};
+  const hasEdits = Object.keys(ed).length > 0;
+
+  // changing the student closes the e-mail panel
+  useEffect(() => {
+    setMail(null);
+    setTplEdit(null);
+    setMailState({ busy: false, ok: false, msg: "" });
+  }, [chosenId]);
+
+  const setEd = (patch) => setEdits((prev) => ({ ...prev, [chosenId]: { ...(prev[chosenId] || {}), ...patch } }));
+  const resetEd = () =>
+    setEdits((prev) => {
+      const next = { ...prev };
+      delete next[chosenId];
+      return next;
+    });
+
+  // the card shows the saved result plus whatever the admin changed
+  const view = useMemo(() => {
+    if (!chosen) return null;
+    const v = { ...chosen };
+    if (ed.studentName !== undefined) v.studentName = ed.studentName;
+    if (ed.email !== undefined) v.email = ed.email;
+    if (ed.grade !== undefined) v.grade = ed.grade;
+    if (ed.date) v.startDate = new Date(`${ed.date}T12:00:00`);
+    if (ed.timeSec !== undefined && ed.timeSec !== "") v.timeTaken = Number(ed.timeSec);
+    return v;
+  }, [chosen, ed]);
+
+  // the answer key is looked up with the ORIGINAL class, so the marks stay right
   const quiz = useMemo(() => {
     if (!chosen) return null;
     const g = String(chosen.grade || "").trim().toLowerCase();
@@ -475,10 +673,18 @@ export default function ReportCard({ results = [], quizzes = [] }) {
   }, [chosen, quizzes]);
 
   const hasKey = !!quiz && Array.isArray(quiz.questions) && quiz.questions.some((q) => q.answerKey || q.answerText);
-  const marks = useMemo(() => (chosen && quiz && hasKey ? markQuestions(chosen, quiz) : []), [chosen, quiz, hasKey]);
+  const computedMarks = useMemo(() => (chosen && quiz && hasKey ? markQuestions(chosen, quiz) : []), [chosen, quiz, hasKey]);
+  const marks = ed.marks || computedMarks;
 
-  const computedOk = marks.filter((m) => m === "ok").length;
-  const mismatch = chosen && marks.length > 0 && Number(chosen.correct) !== computedOk;
+  const computedOk = computedMarks.filter((m) => m === "ok").length;
+  const mismatch = chosen && !ed.marks && computedMarks.length > 0 && Number(chosen.correct) !== computedOk;
+
+  const toggleMark = (i) => {
+    const base = ed.marks || computedMarks;
+    const next = [...base];
+    next[i] = next[i] === "ok" ? "no" : next[i] === "no" ? "skip" : "ok";
+    setEd({ marks: next });
+  };
 
   const printCard = () => {
     const el = pageRef.current;
@@ -488,7 +694,7 @@ export default function ReportCard({ results = [], quizzes = [] }) {
       alert("Please allow pop-ups for this site, then click again.");
       return;
     }
-    const name = String(chosen?.studentName || "student").replace(/[^\w\- ]+/g, "").trim();
+    const name = String(view?.studentName || "student").replace(/[^\w\- ]+/g, "").trim();
     w.document.write(
       `<!doctype html><html><head><meta charset="utf-8"><title>Report Card - ${name}</title>` +
         `<link href="${FONT_LINK}" rel="stylesheet">` +
@@ -512,6 +718,79 @@ export default function ReportCard({ results = [], quizzes = [] }) {
     }
   };
 
+  /* ----- e-mail ----- */
+  const openMail = () => {
+    if (!view) return;
+    const okCount = marks.filter((m) => m === "ok").length;
+    const total = marks.length;
+    const pct = total > 0 ? Math.round((okCount / total) * 100) : 0;
+    const first = String(view.studentName || "").trim().split(/\s+/)[0] || "Student";
+    const vars = {
+      name: String(view.studentName || first).trim(),
+      first,
+      score: okCount,
+      total,
+      percent: pct,
+      class: view.grade || "-",
+    };
+    setMailState({ busy: false, ok: false, msg: "" });
+    setMail({
+      to: String(view.email || "").trim(),
+      subject: fillTemplate(tpl.subject, vars),
+      body: fillTemplate(tpl.body, vars),
+    });
+  };
+
+  /* ----- the default wording ----- */
+  const openTplEdit = () => setTplEdit({ subject: tpl.subject, body: tpl.body, busy: false, ok: false, msg: "" });
+
+  const saveTpl = async (reset) => {
+    if (!tplEdit || tplEdit.busy) return;
+    if (!reset && (!tplEdit.subject.trim() || tplEdit.body.trim().length < 10)) {
+      setTplEdit({ ...tplEdit, ok: false, msg: "Please write a subject and a message." });
+      return;
+    }
+    try {
+      setTplEdit({ ...tplEdit, busy: true, ok: false, msg: "Saving..." });
+      if (reset) {
+        await request("/admin/email-template", "PUT", { reset: true });
+        setTpl({ subject: DEFAULT_MAIL_SUBJECT, body: DEFAULT_MAIL_BODY, saved: false });
+        setTplEdit({ subject: DEFAULT_MAIL_SUBJECT, body: DEFAULT_MAIL_BODY, busy: false, ok: true, msg: "Back to the built-in message." });
+      } else {
+        await request("/admin/email-template", "PUT", { subject: tplEdit.subject, body: tplEdit.body });
+        setTpl({ subject: tplEdit.subject, body: tplEdit.body, saved: true });
+        setTplEdit({ ...tplEdit, busy: false, ok: true, msg: "Saved. It will be used from the next e-mail." });
+      }
+    } catch (e) {
+      setTplEdit({ ...tplEdit, busy: false, ok: false, msg: e?.message || "Could not save." });
+    }
+  };
+
+  const sendMail = async () => {
+    if (!mail || mailState.busy) return;
+    const to = mail.to.trim();
+    if (!EMAIL_OK.test(to)) {
+      setMailState({ busy: false, ok: false, msg: "Please enter one valid e-mail address." });
+      return;
+    }
+    try {
+      setMailState({ busy: true, ok: false, msg: "Making the PDF..." });
+      const pdfBase64 = await makePdfBase64(pageRef.current);
+      setMailState({ busy: true, ok: false, msg: "Sending the e-mail..." });
+      const safeName = String(view?.studentName || "student").replace(/[^\w\- ]+/g, "").trim() || "student";
+      await request("/admin/email-report-card", "POST", {
+        to,
+        subject: mail.subject,
+        message: mail.body,
+        fileName: `Report Card - ${safeName}.pdf`,
+        pdfBase64,
+      });
+      setMailState({ busy: false, ok: true, msg: `Sent to ${to}` });
+    } catch (e) {
+      setMailState({ busy: false, ok: false, msg: e?.message || "Could not send the e-mail." });
+    }
+  };
+
   if (students.length === 0) {
     return (
       <div className="mt-6 rounded-2xl bg-white p-10 text-center shadow-xl">
@@ -523,6 +802,10 @@ export default function ReportCard({ results = [], quizzes = [] }) {
       </div>
     );
   }
+
+  const canAct = !!chosen && marks.length > 0;
+  const secNow = view ? timeOf(view) : 0;
+  const statusDefault = chosen ? statusOf(chosen).text : "";
 
   return (
     <div className="mt-6">
@@ -560,16 +843,260 @@ export default function ReportCard({ results = [], quizzes = [] }) {
           <button
             type="button"
             onClick={printCard}
-            disabled={!chosen || marks.length === 0}
+            disabled={!canAct}
             className="rounded-xl bg-[#e5672b] px-4 py-2 text-sm font-bold text-white shadow disabled:cursor-not-allowed disabled:opacity-40"
           >
             Download PDF / Print
+          </button>
+          <button
+            type="button"
+            onClick={openMail}
+            disabled={!canAct}
+            className="rounded-xl bg-[#1f2547] px-4 py-2 text-sm font-bold text-white shadow disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Email to student
+          </button>
+          <button
+            type="button"
+            onClick={() => setEditMode((v) => !v)}
+            disabled={!canAct}
+            className={`rounded-xl border-2 px-4 py-2 text-sm font-bold shadow disabled:cursor-not-allowed disabled:opacity-40 ${
+              editMode ? "border-[#e5672b] bg-orange-50 text-[#e5672b]" : "border-gray-300 bg-white text-gray-700"
+            }`}
+          >
+            {editMode ? "Done editing" : "Edit report card"}
           </button>
         </div>
         <p className="mt-2 text-xs text-gray-500">
           If a student took the same class test more than once, the latest attempt of that class is shown. A student who took more than one class gets one card for each class. In the print window, choose "Save as PDF".
         </p>
       </div>
+
+      {/* EDIT PANEL (admin only: this whole tab is behind the admin sign-in) */}
+      {editMode && chosen && (
+        <div className="mb-5 rounded-2xl border-2 border-orange-200 bg-white p-4 shadow-xl">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-gray-800">Edit this report card</h3>
+            <button
+              type="button"
+              onClick={resetEd}
+              disabled={!hasEdits}
+              className="rounded-lg border border-gray-300 px-3 py-1 text-xs font-semibold text-gray-700 disabled:opacity-40"
+            >
+              Reset to original
+            </button>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            <div>
+              <label className={LABEL}>Student name</label>
+              <input className={FIELD} value={view.studentName || ""} onChange={(e) => setEd({ studentName: e.target.value })} />
+            </div>
+            <div>
+              <label className={LABEL}>Student e-mail (used for "Email to student")</label>
+              <input className={FIELD} value={view.email || ""} onChange={(e) => setEd({ email: e.target.value })} />
+            </div>
+            <div>
+              <label className={LABEL}>Class group</label>
+              <input className={FIELD} value={view.grade || ""} onChange={(e) => setEd({ grade: e.target.value })} />
+            </div>
+            <div>
+              <label className={LABEL}>Test date</label>
+              <input
+                type="date"
+                className={FIELD}
+                value={ed.date ?? toInputDate(chosen.startDate || chosen.createdAt)}
+                onChange={(e) => setEd({ date: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className={LABEL}>Time taken</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="0"
+                  className={FIELD}
+                  value={Math.floor(secNow / 60)}
+                  onChange={(e) => setEd({ timeSec: Math.max(0, Number(e.target.value) || 0) * 60 + (secNow % 60) })}
+                />
+                <span className="text-sm text-gray-500">min</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="59"
+                  className={FIELD}
+                  value={secNow % 60}
+                  onChange={(e) =>
+                    setEd({ timeSec: Math.floor(secNow / 60) * 60 + Math.min(59, Math.max(0, Number(e.target.value) || 0)) })
+                  }
+                />
+                <span className="text-sm text-gray-500">sec</span>
+              </div>
+            </div>
+            <div>
+              <label className={LABEL}>Test status</label>
+              <input
+                className={FIELD}
+                value={ed.statusText ?? statusDefault}
+                onChange={(e) => setEd({ statusText: e.target.value })}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className={LABEL}>Remarks (shown on the card)</label>
+              <textarea
+                rows={3}
+                className={FIELD}
+                placeholder="For example: Great start! Practise a little every day."
+                value={ed.remarks ?? ""}
+                onChange={(e) => setEd({ remarks: e.target.value })}
+              />
+            </div>
+          </div>
+          <p className="mt-3 text-xs text-gray-500">
+            <b>Scores:</b> click any question box in the "Question map" on the card to change it (correct → wrong → not
+            answered). The score, topic bars and graph change with it. These edits are only on this card. They do not
+            change the saved test result, and they are cleared when you refresh the page.
+          </p>
+        </div>
+      )}
+
+      {/* E-MAIL PANEL */}
+      {mail && (
+        <div className="mb-5 rounded-2xl border-2 border-indigo-200 bg-white p-4 shadow-xl">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-gray-800">E-mail this report card as a PDF</h3>
+            <button
+              type="button"
+              onClick={() => {
+                setMail(null);
+                setTplEdit(null);
+              }}
+              disabled={mailState.busy}
+              className="rounded-lg border border-gray-300 px-3 py-1 text-xs font-semibold text-gray-700 disabled:opacity-40"
+            >
+              Close
+            </button>
+          </div>
+          <div className="grid gap-3">
+            <div>
+              <label className={LABEL}>To</label>
+              <input className={FIELD} value={mail.to} onChange={(e) => setMail({ ...mail, to: e.target.value })} />
+            </div>
+            <div>
+              <label className={LABEL}>Subject</label>
+              <input className={FIELD} value={mail.subject} onChange={(e) => setMail({ ...mail, subject: e.target.value })} />
+            </div>
+            <div>
+              <label className={LABEL}>Message (the PDF is attached automatically)</label>
+              <textarea
+                rows={11}
+                className={FIELD}
+                value={mail.body}
+                onChange={(e) => setMail({ ...mail, body: e.target.value })}
+              />
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={sendMail}
+              disabled={mailState.busy}
+              className="rounded-xl bg-[#1f2547] px-5 py-2 text-sm font-bold text-white shadow disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {mailState.busy ? "Please wait..." : "Send e-mail"}
+            </button>
+            {mailState.msg && (
+              <span
+                className={`text-sm font-semibold ${
+                  mailState.ok ? "text-green-700" : mailState.busy ? "text-gray-600" : "text-red-600"
+                }`}
+              >
+                {mailState.ok ? "✓ " : ""}
+                {mailState.msg}
+              </span>
+            )}
+          </div>
+          <p className="mt-2 text-xs text-gray-500">
+            The PDF shows the card exactly as it is on the screen now, including any edits you made. To test, put your
+            own e-mail in "To" first.
+          </p>
+          <button
+            type="button"
+            onClick={openTplEdit}
+            disabled={mailState.busy}
+            className="mt-2 text-xs font-bold text-indigo-700 underline disabled:opacity-40"
+          >
+            Change the default message for every student
+          </button>
+        </div>
+      )}
+
+      {/* DEFAULT MESSAGE EDITOR */}
+      {mail && tplEdit && (
+        <div className="mb-5 rounded-2xl border-2 border-green-200 bg-white p-4 shadow-xl">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-gray-800">
+              Default e-mail message {tpl.saved ? "(your saved wording)" : "(built-in wording)"}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setTplEdit(null)}
+              disabled={tplEdit.busy}
+              className="rounded-lg border border-gray-300 px-3 py-1 text-xs font-semibold text-gray-700 disabled:opacity-40"
+            >
+              Close
+            </button>
+          </div>
+          <p className="mb-3 text-xs text-gray-500">
+            Write the message once. These words are filled in for each student:{" "}
+            <b>{"{name}"}</b> full name, <b>{"{first}"}</b> first name, <b>{"{score}"}</b> correct answers,{" "}
+            <b>{"{total}"}</b> questions, <b>{"{percent}"}</b> percentage, <b>{"{class}"}</b> class group. The
+            e-mail box above is not changed. The new wording is used from the next e-mail you open.
+          </p>
+          <div className="grid gap-3">
+            <div>
+              <label className={LABEL}>Subject</label>
+              <input
+                className={FIELD}
+                value={tplEdit.subject}
+                onChange={(e) => setTplEdit({ ...tplEdit, subject: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className={LABEL}>Message</label>
+              <textarea
+                rows={11}
+                className={FIELD}
+                value={tplEdit.body}
+                onChange={(e) => setTplEdit({ ...tplEdit, body: e.target.value })}
+              />
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => saveTpl(false)}
+              disabled={tplEdit.busy}
+              className="rounded-xl bg-green-700 px-5 py-2 text-sm font-bold text-white shadow disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Save as default
+            </button>
+            <button
+              type="button"
+              onClick={() => saveTpl(true)}
+              disabled={tplEdit.busy || !tpl.saved}
+              className="rounded-xl border-2 border-gray-300 bg-white px-4 py-2 text-sm font-bold text-gray-700 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Go back to the built-in message
+            </button>
+            {tplEdit.msg && (
+              <span className={`text-sm font-semibold ${tplEdit.ok ? "text-green-700" : tplEdit.busy ? "text-gray-600" : "text-red-600"}`}>
+                {tplEdit.ok ? "✓ " : ""}
+                {tplEdit.msg}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {!chosen ? null : !quiz ? (
         <div className="rounded-2xl bg-white p-8 text-center shadow-xl text-sm text-gray-600">
@@ -589,7 +1116,15 @@ export default function ReportCard({ results = [], quizzes = [] }) {
             </div>
           )}
           <div ref={pageRef}>
-            <ReportPage result={chosen} quiz={quiz} marks={marks} />
+            <ReportPage
+              result={view}
+              quiz={quiz}
+              marks={marks}
+              statusText={ed.statusText ? ed.statusText : undefined}
+              remarks={ed.remarks}
+              editable={editMode}
+              onToggleMark={toggleMark}
+            />
           </div>
         </>
       )}
