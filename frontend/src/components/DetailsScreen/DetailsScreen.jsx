@@ -71,8 +71,7 @@ export default function DetailsScreen({
               Speed Math Test
             </p>
             <p className="mt-1 text-sm leading-6 text-gray-600">
-              Enter your details and choose your class group on the main screen to
-              begin your test.
+              Enter your details on the main screen to begin your test.
             </p>
           </div>
         </div>
@@ -126,7 +125,7 @@ export default function DetailsScreen({
                 Let’s Get Started
               </h1>
               <p className="text-sm text-gray-600">
-                Fill in your details and choose your class group to begin.
+                Fill in your details to begin.
               </p>
             </div>
           </div>
@@ -167,49 +166,23 @@ export default function DetailsScreen({
             />
           </Field>
 
-          <Field icon={Users} label="Choose your class group" error={entryErrors.group}>
-            <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Class group">
-              {groupOptions.map((g) => {
-                const selected = entryForm.group === g.id;
-                return (
-                  <button
-                    key={g.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => setValue("group", g.id)}
-                    className={`flex w-full flex-col items-start justify-center gap-0.5 rounded-lg border px-3 py-2 text-left transition ${
-                      selected
-                        ? "border-orange-500 bg-orange-50 ring-2 ring-orange-200"
-                        : entryErrors.group
-                          ? "border-red-300 bg-white hover:border-orange-300"
-                          : "border-gray-300 bg-white hover:border-orange-300"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <span
-                        className="flex h-5 w-5 items-center justify-center rounded-full border-2"
-                        style={{ borderColor: selected ? ORANGE : "#9CA3AF" }}
-                      >
-                        {selected && (
-                          <span
-                            className="h-2.5 w-2.5 rounded-full"
-                            style={{ backgroundColor: ORANGE }}
-                          />
-                        )}
-                      </span>
-                      <span className="text-[15px] font-medium text-gray-800">{g.name}</span>
-                    </span>
-                    {g.available && g.questions ? (
-                      <span className="pl-7 text-xs text-gray-500">
-                        {g.questions} Qs
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
+          {/* No class choice: the test is for the open class group only */}
+          <div className="mt-4 flex items-center gap-3 rounded-lg border border-orange-200 bg-orange-50 px-4 py-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-orange-100">
+              <Users size={18} style={{ color: ORANGE_DARK }} />
             </div>
-          </Field>
+            <div>
+              <p className="text-[15px] font-semibold" style={{ color: ORANGE_DARK }}>
+                This test is for {groupOptions[0] ? groupOptions[0].name : "your class group"}
+              </p>
+              {groupOptions[0] && groupOptions[0].available && groupOptions[0].questions ? (
+                <p className="text-xs text-gray-600">{groupOptions[0].questions} Qs</p>
+              ) : null}
+            </div>
+          </div>
+          {entryErrors.group && (
+            <p className="mt-1 text-xs text-red-600">{entryErrors.group}</p>
+          )}
 
           <button
             type="submit"

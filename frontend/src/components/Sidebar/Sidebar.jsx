@@ -108,6 +108,17 @@ const afterWarningText = (used, total) =>
 // Change to false to hide the timer and stop auto-submit.
 const SHOW_TIMER = true;
 
+// Only these class groups are open to candidates right now.
+// To open another group later, add it here (for example ["1-2", "3-4", "5-7"]).
+const ALLOWED_GROUPS = ["3-4"];
+const normalizeGroupName = (name) =>
+  String(name || "")
+    .toLowerCase()
+    .replace(/[\u2012-\u2015\u2212]/g, "-")
+    .replace(/grade|class|std|standard/g, "")
+    .replace(/\s*(to)\s*/g, "-")
+    .replace(/\s+/g, "");
+
 // Must be the same version as the installed @mediapipe/tasks-vision package
 // (check with: npm ls @mediapipe/tasks-vision). Installed: 1.0.1
 const MEDIAPIPE_WASM_BASE =
@@ -2943,6 +2954,8 @@ const Sidebar = () => {
           const level = "default";
 
           if (!tech) return;
+          // Only the open class groups are shown to candidates.
+          if (!ALLOWED_GROUPS.includes(normalizeGroupName(grade))) return;
 
           if (!formatted[tech]) {
             formatted[tech] = {};
@@ -3065,6 +3078,16 @@ const Sidebar = () => {
     // once Clerk reports the user as signed in (and again after login).
     if (isSignedIn) loadQuizzes();
   }, [isSignedIn]);
+
+  // The candidate does not choose a class: the open class group is picked
+  // automatically as soon as its test has loaded.
+  useEffect(() => {
+    if (entryForm.group) return;
+    const open = technologies.find((t) =>
+      ALLOWED_GROUPS.includes(normalizeGroupName(t.name))
+    );
+    if (open) setEntryForm((f) => ({ ...f, group: open.id }));
+  }, [technologies, entryForm.group]);
 
   // Tell the server a student signed in (for the admin overview numbers).
   // The server counts it once per 30 minutes; a failure is ignored.
@@ -3513,7 +3536,9 @@ const Sidebar = () => {
       errors.email = "Please enter a valid email address";
     if (phoneDigits.length < 10 || phoneDigits.length > 15)
       errors.phone = "Please enter a valid mobile number (at least 10 digits)";
-    if (!entryForm.group) errors.group = "Please choose your class group";
+    if (!entryForm.group)
+      errors.group =
+        "This test is not available yet. Please try again in a moment or contact your coordinator.";
     else if (!technologies.some((t) => t.id === entryForm.group))
       errors.group =
         "This test is not available yet. Please try again in a moment or contact your coordinator.";
@@ -5249,7 +5274,9 @@ const Sidebar = () => {
       { key: "1-2", name: "Grade 1-2" },
       { key: "3-4", name: "Grade 3-4" },
       { key: "5-7", name: "Grade 5-7" },
-    ].map((g) => {
+    ]
+      .filter((g) => ALLOWED_GROUPS.includes(g.key))
+      .map((g) => {
       const t = technologies.find((x) => normalizeGroup(x.name) === g.key);
       const lv = t ? getLevelsForTech(t.id)[0] : null;
       return {
