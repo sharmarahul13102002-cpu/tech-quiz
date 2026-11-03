@@ -127,6 +127,40 @@ const questionSchema = new mongoose.Schema(
             default: 0,
             min: 0,
             max: 900
+        },
+
+        // MARKS of this question (for example 1, 2 or 3). Used to work out the
+        // student's marks. Never sent to the student.
+        marks: {
+            type: Number,
+            default: 1,
+            min: 0,
+            max: 100
+        },
+
+        // TIME FOR THIS ONE QUESTION, in seconds. When every question of a test
+        // has this, the test runs question by question: each question has its
+        // own countdown and moves on by itself when it reaches zero.
+        // 0 = this question has no timer of its own.
+        questionSeconds: {
+            type: Number,
+            default: 0,
+            min: 0,
+            max: 3600
+        },
+
+        // Section name (for example "A. Addition") and level (Easy / Medium /
+        // Hard). Used only for the section-wise marks in the Excel report.
+        section: {
+            type: String,
+            default: "",
+            trim: true
+        },
+
+        level: {
+            type: String,
+            default: "",
+            trim: true
         }
     },
 

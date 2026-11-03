@@ -15,6 +15,8 @@ import {
     saveEmailTemplate
 } from "../controllers/reportEmailController.js";
 
+import { createEnrollment, listEnrollments } from "../controllers/enrollmentController.js";
+
 import { protect, isAdmin } from "../middleware/auth.js";
 
 const router = express.Router();
@@ -44,5 +46,9 @@ router.post("/email-report-card", protect, isAdmin, emailReportCard);
 // The default wording of that e-mail - admin only
 router.get("/email-template", protect, isAdmin, getEmailTemplate);
 router.put("/email-template", protect, isAdmin, saveEmailTemplate);
+
+// Enrollments (who enrolled, in which plan) - admin only
+router.get("/enrollments", protect, isAdmin, listEnrollments);
+router.post("/enrollments", protect, isAdmin, createEnrollment);
 
 export default router;

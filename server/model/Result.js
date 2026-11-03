@@ -157,6 +157,30 @@ const resultSchema = new mongoose.Schema(
       default: 0,
     },
 
+    // ==========================================
+    // MARKS (tests where every question has its own marks)
+    //   marksGot / marksTotal = marks scored / marks possible
+    //   sectionScores = marks section by section (for the Excel report)
+    // ==========================================
+    marksGot: {
+      type: Number,
+      default: 0,
+    },
+
+    marksTotal: {
+      type: Number,
+      default: 0,
+    },
+
+    sectionScores: [
+      {
+        _id: false,
+        section: { type: String },
+        got: { type: Number, default: 0 },
+        total: { type: Number, default: 0 },
+      },
+    ],
+
     // The student's answers, marked on the server.
     // One entry per question, in order: "A"/"B"/"C"/"D" for MCQ,
     // the typed text for short answer, "" when not attempted.

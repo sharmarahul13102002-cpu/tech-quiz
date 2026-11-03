@@ -8,6 +8,8 @@ const gameLeadSchema = new mongoose.Schema(
     email: { type: String, required: true, trim: true, lowercase: true, index: true },
     // Old sign-ins have a 10-digit mobile number. New sign-ins do not ask for one.
     mobile: { type: String, trim: true, default: "" },
+    // Only for enrolled students (signed in to the Student Dashboard). Visitors have none.
+    enrollmentNo: { type: String, trim: true, index: { unique: true, sparse: true } },
     lastSeenAt: { type: Date, default: Date.now },
   },
   { timestamps: true }

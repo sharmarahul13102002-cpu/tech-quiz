@@ -1,6 +1,10 @@
 import React, { useEffect, useState, useRef } from "react";
 import AnalyticsPanel from "./AnalyticsPanel.jsx";
 import GamesPanel from "./GamesPanel.jsx";
+import SendTestPanel from "./SendTestPanel.jsx";
+import EnrollmentsPanel from "./EnrollmentsPanel.jsx";
+import LiveClassesPanel from "./LiveClassesPanel.jsx";
+import AttendancePanel from "./AttendancePanel.jsx";
 import RankingPanel from "./RankingPanel.jsx";
 import ReportCard from "./ReportCard.jsx";
 import {
@@ -57,7 +61,8 @@ const QuestionExtras = ({ q }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const hasFlash = !!(q && q.flashItems && q.flashItems.length > 0);
   const hasTimed = !!(q && q.timedSeconds > 0);
-  if (!q || (!q.image && !hasFlash && !hasTimed)) return null;
+  const hasPace = !!(q && (q.questionSeconds > 0 || q.section || q.level));
+  if (!q || (!q.image && !hasFlash && !hasTimed && !hasPace)) return null;
   const isWebLink = /^https?:\/\//i.test(q.image || "");
   return (
     <div className="mb-3 space-y-2">
@@ -76,6 +81,19 @@ const QuestionExtras = ({ q }) => {
             ? "(could not be loaded - please check the link)"
             : "(a file on the quiz site)"}
         </p>
+      )}
+      {hasPace && (
+        <div className="inline-flex flex-wrap items-center gap-2 rounded-lg bg-emerald-50 px-3 py-1.5 text-sm text-emerald-800">
+          <Clock size={16} />
+          <span className="font-semibold">
+            {q.questionSeconds > 0 ? `${q.questionSeconds}s` : "No timer"}
+          </span>
+          <span>
+            {`${q.marks ?? 1} ${(q.marks ?? 1) === 1 ? "mark" : "marks"}`}
+            {q.section ? ` · ${q.section}` : ""}
+            {q.level ? ` · ${q.level}` : ""}
+          </span>
+        </div>
       )}
       {hasTimed && (
         <div className="inline-flex items-center gap-2 rounded-lg bg-sky-50 px-3 py-1.5 text-sm text-sky-800">
@@ -164,7 +182,7 @@ const Dashboard = () => {
   const [activeTab, setActiveTab] = useState(() => {
     try {
       const saved = sessionStorage.getItem("adminTab");
-      return ["quiz", "test", "games", "report"].includes(saved) ? saved : "quiz";
+      return ["quiz", "test", "sendtest", "enrollments", "liveclasses", "attendance", "games", "report"].includes(saved) ? saved : "quiz";
     } catch {
       return "quiz";
     }
@@ -643,6 +661,35 @@ const Dashboard = () => {
         h === "display seconds"
     );
 
+    /* PACED TEST columns (every question has its own time and marks):
+       Marks            = marks of the question (blank = 1)
+       Question_Seconds = seconds for this one question
+       Section / Level  = used for the section-wise marks in the Excel */
+    const marksColumnIndex = header.findIndex(
+      (h) =>
+        h === "marks" ||
+        h === "mark" ||
+        h === "points" ||
+        h === "question marks"
+    );
+
+    const questionSecondsColumnIndex = header.findIndex(
+      (h) =>
+        h === "question seconds" ||
+        h === "seconds per question" ||
+        h === "question time" ||
+        h === "time per question" ||
+        h === "question sec"
+    );
+
+    const sectionColumnIndex = header.findIndex(
+      (h) => h === "section" || h === "section name" || h === "topic"
+    );
+
+    const levelColumnIndex = header.findIndex(
+      (h) => h === "level" || h === "difficulty"
+    );
+
     const flashSecondsColumnIndex = header.findIndex(
       (h) =>
         h === "flash seconds" ||
@@ -813,6 +860,10 @@ const Dashboard = () => {
           flashItemsColumnIndex,
           flashSecondsColumnIndex,
           timedSecondsColumnIndex,
+          marksColumnIndex,
+          questionSecondsColumnIndex,
+          sectionColumnIndex,
+          levelColumnIndex,
         ].forEach(
           (ix) => {
             if (ix !== -1) excludedIndexes.add(ix);
@@ -893,6 +944,35 @@ const Dashboard = () => {
           ? Math.min(900, Math.round(timedRaw))
           : 0;
 
+      const marksRaw =
+        marksColumnIndex !== -1
+          ? String(row[marksColumnIndex] || "").trim()
+          : "";
+      const marksNum = marksRaw === "" ? 1 : Number(marksRaw);
+      const marks =
+        Number.isFinite(marksNum) && marksNum >= 0
+          ? Math.min(100, marksNum)
+          : 1;
+
+      const questionSecondsRaw =
+        questionSecondsColumnIndex !== -1
+          ? Number(String(row[questionSecondsColumnIndex] || "").trim())
+          : 0;
+      const questionSeconds =
+        Number.isFinite(questionSecondsRaw) && questionSecondsRaw > 0
+          ? Math.min(3600, Math.round(questionSecondsRaw))
+          : 0;
+
+      const section =
+        sectionColumnIndex !== -1
+          ? String(row[sectionColumnIndex] || "").trim()
+          : "";
+
+      const level =
+        levelColumnIndex !== -1
+          ? String(row[levelColumnIndex] || "").trim()
+          : "";
+
       console.log(`CSV ROW ${i}:`, {
         question,
         questionType,
@@ -921,6 +1001,10 @@ const Dashboard = () => {
           flashItems,
           flashSeconds,
           timedSeconds,
+          marks,
+          questionSeconds,
+          section,
+          level,
         });
 
         continue;
@@ -972,6 +1056,10 @@ const Dashboard = () => {
           flashItems,
           flashSeconds,
           timedSeconds,
+          marks,
+          questionSeconds,
+          section,
+          level,
         });
 
         continue;
@@ -1188,6 +1276,10 @@ const Dashboard = () => {
         flashItems,
         flashSeconds,
         timedSeconds,
+        marks,
+        questionSeconds,
+        section,
+        level,
       });
     }
 
@@ -1244,6 +1336,27 @@ const Dashboard = () => {
       return;
     }
 
+    // Per-question timer: either EVERY question has Question_Seconds or none.
+    const withQSeconds = parsedQuestions.filter((q) => q.questionSeconds > 0).length;
+    if (withQSeconds > 0 && withQSeconds < parsedQuestions.length) {
+      const firstMissing = parsedQuestions.findIndex((q) => !(q.questionSeconds > 0));
+      setToast({
+        show: true,
+        type: "error",
+        message: `Question ${firstMissing + 1} has no Question_Seconds. Fill the seconds for every question, or leave the column out.`,
+      });
+      return;
+    }
+
+    if (withQSeconds > 0 && parsedQuestions.some((q) => q.group)) {
+      setToast({
+        show: true,
+        type: "error",
+        message: "A test with Question_Seconds cannot use the Group column. Please remove Group.",
+      });
+      return;
+    }
+
     console.log(
       "FINAL PARSED QUESTIONS:",
       parsedQuestions
@@ -1289,6 +1402,11 @@ const Dashboard = () => {
           : "") +
         (parsedQuestions.some((q) => q.timedSeconds)
           ? `, ${parsedQuestions.filter((q) => q.timedSeconds).length} timed`
+          : "") +
+        (withQSeconds > 0
+          ? `, each question has its own timer (${Math.round(
+              parsedQuestions.reduce((t, q) => t + q.questionSeconds, 0) / 60
+            )} min in all), ${parsedQuestions.reduce((t, q) => t + q.marks, 0)} marks in all`
           : "") +
         `)` +
         (screenCount !== parsedQuestions.length
@@ -1484,6 +1602,8 @@ const Dashboard = () => {
       // Works for names like "Grade 1-2", "Class 3-4", "5-7", "Grade 5 - 7", "1 to 2".
       const REAL_GROUPS = ["1-2", "3-4", "5-7"];
       const isRealGroup = (grade) => {
+        // "Speed Math Assessment - 1" style tests (sent with a personal link) are real tests too
+        if (/speed\s*math\s*assessment/i.test(String(grade || ""))) return true;
         const match = String(grade || "").match(/(\d+)\s*(?:-|–|—|to)\s*(\d+)/i);
         return !!match && REAL_GROUPS.includes(`${match[1]}-${match[2]}`);
       };
@@ -1493,7 +1613,7 @@ const Dashboard = () => {
         setToast({
           show: true,
           type: "error",
-          message: "No results found for Grade 1-2, 3-4 or 5-7 to export",
+          message: "No results found for Grade 1-2, 3-4, 5-7 or Speed Math Assessment to export",
         });
         return;
       }
@@ -1533,6 +1653,14 @@ const Dashboard = () => {
         });
       });
 
+      // Section names used by this test (for the section-wise marks columns)
+      const sectionNames = [];
+      groupResults.forEach((r) => {
+        (Array.isArray(r.sectionScores) ? r.sectionScores : []).forEach((s) => {
+          if (s && s.section && !sectionNames.includes(s.section)) sectionNames.push(s.section);
+        });
+      });
+
       const excelData = groupResults.map((result, index) => {
         const questionTimes = Array.isArray(result.questionTimes) ? result.questionTimes : [];
 
@@ -1547,6 +1675,7 @@ const Dashboard = () => {
           "Correct": result.correct ?? 0,
           "Wrong": result.wrong ?? 0,
           "Accuracy": `${result.accuracy ?? 0}%`,
+          "Marks": result.marksTotal ? `${result.marksGot ?? 0} / ${result.marksTotal}` : "—",
           "Total Time": formatTime(result.timeTaken),
           "Times Left Test (tab / window)":
             result.focusLossCount === undefined ? "—" : result.focusLossCount,
@@ -1571,6 +1700,13 @@ const Dashboard = () => {
           "Submission Reason": getSubmissionReason(result.submissionReason),
           "Submitted": formatDate(result.createdAt || result.startDate),
         };
+
+        sectionNames.forEach((name) => {
+          const found = (Array.isArray(result.sectionScores) ? result.sectionScores : []).find(
+            (s) => s && s.section === name
+          );
+          row[`${name} (marks)`] = found ? `${found.got ?? 0} / ${found.total ?? 0}` : "—";
+        });
 
         for (let n = 1; n <= groupMaxQuestions; n++) {
           const q = questionTimes.find((item) => Number(item.questionNumber) === n);
@@ -1614,6 +1750,7 @@ const Dashboard = () => {
         "Correct": 10,
         "Wrong": 10,
         "Accuracy": 10,
+        "Marks": 12,
         "Total Time": 12,
         "Times Left Test (tab / window)": 28,
         "Total Time Away From Test": 26,
@@ -1626,7 +1763,9 @@ const Dashboard = () => {
         "Submission Reason": 45,
         "Submitted": 24,
       };
-      worksheet["!cols"] = columnNames.map((name) => ({ wch: columnWidths[name] || 10 }));
+      worksheet["!cols"] = columnNames.map((name) => ({
+        wch: columnWidths[name] || (name.endsWith("(marks)") ? 26 : 10),
+      }));
       return worksheet;
       };
 
@@ -1855,6 +1994,10 @@ const Dashboard = () => {
           {[
             { id: "quiz", label: "Quiz Creation", icon: "\u{1F4DD}" },
             { id: "test", label: "Enrollment Test Data", icon: "\u{1F4CA}" },
+            { id: "sendtest", label: "Send Test", icon: "\u2709\uFE0F" },
+            { id: "enrollments", label: "Enrollments", icon: "\u{1F465}" },
+            { id: "liveclasses", label: "Live Classes", icon: "\u{1F3A5}" },
+            { id: "attendance", label: "Attendance", icon: "\u2705" },
             { id: "games", label: "Speed Math Games", icon: "\u{1F3AE}" },
             { id: "report", label: "Report Cards", icon: "\u{1F4C4}" },
           ].map((t) => (
@@ -3103,6 +3246,26 @@ const Dashboard = () => {
                 </button>
               </div>
             </div>
+        </div>
+
+        {/* TAB: SEND TEST (personal 24-hour test links by e-mail) */}
+        <div className={activeTab === "sendtest" ? "" : "hidden"}>
+          <SendTestPanel />
+        </div>
+
+        {/* TAB: ENROLLMENTS (who enrolled, in which plan) */}
+        <div className={activeTab === "enrollments" ? "" : "hidden"}>
+          <EnrollmentsPanel />
+        </div>
+
+        {/* TAB: LIVE CLASSES (class date, time, links, recording) */}
+        <div className={activeTab === "liveclasses" ? "" : "hidden"}>
+          <LiveClassesPanel />
+        </div>
+
+        {/* TAB: ATTENDANCE (who attended each live class, export) */}
+        <div className={activeTab === "attendance" ? "" : "hidden"}>
+          <AttendancePanel />
         </div>
 
         {/* TAB 3: SPEED MATH GAMES */}

@@ -119,6 +119,26 @@ const normalizeGroupName = (name) =>
     .replace(/\s*(to)\s*/g, "-")
     .replace(/\s+/g, "");
 
+// A personal test link (?t=...) is sent for ONE test that the admin picked in
+// Send Test. The link page (InviteGate) saves that test's name in this tab.
+// With such a link only that test is open. Without it, the open class group
+// above works as before.
+const getInviteTest = () => {
+  try {
+    return sessionStorage.getItem("inviteTest") || "";
+  } catch {
+    return "";
+  }
+};
+const isInviteTest = (name) => {
+  const t = getInviteTest();
+  return !!t && normalizeGroupName(name) === normalizeGroupName(t);
+};
+const isOpenForCandidate = (name) =>
+  getInviteTest()
+    ? isInviteTest(name)
+    : ALLOWED_GROUPS.includes(normalizeGroupName(name));
+
 // Must be the same version as the installed @mediapipe/tasks-vision package
 // (check with: npm ls @mediapipe/tasks-vision). Installed: 1.0.1
 const MEDIAPIPE_WASM_BASE =
@@ -2689,6 +2709,8 @@ const Sidebar = () => {
     setUserAnswers({});
     clearFlashSeen();
     clearTimedStarts();
+    writePaceEntry(null); // a new test: the question-by-question clock starts fresh
+    paceSubmitRef.current = false;
     setCompletedQuestions(new Set());
     setShowResults(false);
     setIsSubmitted(false);
@@ -2955,7 +2977,7 @@ const Sidebar = () => {
 
           if (!tech) return;
           // Only the open class groups are shown to candidates.
-          if (!ALLOWED_GROUPS.includes(normalizeGroupName(grade))) return;
+          if (!isOpenForCandidate(grade)) return;
 
           if (!formatted[tech]) {
             formatted[tech] = {};
@@ -3084,7 +3106,7 @@ const Sidebar = () => {
   useEffect(() => {
     if (entryForm.group) return;
     const open = technologies.find((t) =>
-      ALLOWED_GROUPS.includes(normalizeGroupName(t.name))
+      isOpenForCandidate(t.name)
     );
     if (open) setEntryForm((f) => ({ ...f, group: open.id }));
   }, [technologies, entryForm.group]);
@@ -3560,6 +3582,7 @@ const Sidebar = () => {
   // each part has its own box and passes its own position.
   const handleShortAnswerChange = (answer, idx = currentQuestion) => {
     if (!isQuizStarted || isSubmitted || reviewMode) return;
+    if (paceLocked(idx)) return; // closed question of a paced test
 
     const newAnswers = {
       ...userAnswers,
@@ -3587,6 +3610,7 @@ const Sidebar = () => {
 
   const handleAnswerSelect = (answerIndex, idx = currentQuestion) => {
     if (!isQuizStarted || isSubmitted || reviewMode) return;
+    if (paceLocked(idx)) return; // closed question of a paced test
 
     const newAnswers = {
       ...userAnswers,
@@ -3647,6 +3671,12 @@ const Sidebar = () => {
   const handleQuestionNavigation = (direction) => {
     if (!isQuizStarted && !reviewMode) return;
 
+    // Paced test (every question has its own time): its own rules
+    if (isPaced && !isSubmitted && !reviewMode) {
+      paceNavigate(direction);
+      return;
+    }
+
     const navScreens = buildScreens(getQuestions());
     const screenNow = Math.max(
       0,
@@ -3699,6 +3729,9 @@ const Sidebar = () => {
     }
 
     if (questionIndex === currentQuestion) return;
+
+    // Paced test: questions that have not opened yet stay shut
+    if (isPaced && questionIndex > paceLive) return;
 
     // Save time spent on current question
     if (questionStartedAtRef.current) {
@@ -4869,6 +4902,170 @@ const Sidebar = () => {
   const questions = getQuestions();
   const currentQ = questions[currentQuestion];
 
+  // ---------------------------------------------------------------
+  // PACED TEST
+  // When EVERY question has its own time (Question_Seconds in the CSV) the
+  // test runs question by question:
+  //  - the open question has its own countdown; at zero the next one opens
+  //  - "Next" before zero closes the question; the time left is dropped
+  //  - a closed question can be looked at (Previous / palette) but its answer
+  //    cannot be changed, and questions that have not opened stay shut
+  //  - the end time is kept in the browser, so a refresh gives no extra time
+  // Tests without Question_Seconds work exactly as before.
+  // ---------------------------------------------------------------
+  const isPaced =
+    questions.length > 0 &&
+    questions.every((q) => Number(q && q.questionSeconds) > 0) &&
+    buildScreens(questions).length === questions.length;
+  const paceSecondsList = questions.map((q) =>
+    Math.max(1, Math.round(Number(q && q.questionSeconds) || 0)),
+  );
+
+  const PACE_KEY = `techPace_${user?.id || "guest"}`;
+  const readPaceStore = (key) => {
+    try {
+      return JSON.parse(localStorage.getItem(key) || "{}") || {};
+    } catch {
+      return {};
+    }
+  };
+  const [paceStore, setPaceStore] = useState(() => readPaceStore(PACE_KEY));
+  const [paceNow, setPaceNow] = useState(Date.now());
+  const paceSubmitRef = useRef(false);
+
+  useEffect(() => {
+    setPaceStore(readPaceStore(PACE_KEY));
+  }, [PACE_KEY]);
+
+  // entry = { live: number of the open question, endsAt: time it closes }
+  const writePaceEntry = (entry) => {
+    setPaceStore((prev) => {
+      const next = { ...prev };
+      if (entry) next[selectedTech] = entry;
+      else delete next[selectedTech];
+      try {
+        localStorage.setItem(PACE_KEY, JSON.stringify(next));
+      } catch {
+        /* storage blocked - the clock still works in this session */
+      }
+      return next;
+    });
+  };
+
+  const paceEntry = isPaced ? paceStore[selectedTech] : null;
+  const paceLive = paceEntry
+    ? Math.min(Math.max(0, Number(paceEntry.live) || 0), questions.length - 1)
+    : 0;
+  const paceActive =
+    isPaced && isQuizStarted && !isSubmitted && !reviewMode && !!paceEntry;
+  const paceLeftMs = paceActive ? Math.max(0, paceEntry.endsAt - paceNow) : 0;
+  const paceLeftSec = Math.ceil(paceLeftMs / 1000);
+  const paceLocked = (qi) =>
+    isPaced && isQuizStarted && !isSubmitted && !reviewMode && qi !== paceLive;
+
+  // Adds the time spent so far to the question that was on screen
+  const paceBookTime = () => {
+    if (questionStartedAtRef.current) {
+      const spent = Math.max(
+        0,
+        Math.floor((Date.now() - questionStartedAtRef.current) / 1000),
+      );
+      questionTimesRef.current[currentQuestion] =
+        (questionTimesRef.current[currentQuestion] || 0) + spent;
+    }
+    questionStartedAtRef.current = Date.now();
+  };
+
+  // Previous / Next of a paced test
+  const paceNavigate = (direction) => {
+    const last = questions.length - 1;
+    let target = currentQuestion;
+    if (direction === "prev") {
+      target = Math.max(0, currentQuestion - 1);
+    } else if (direction === "next") {
+      if (currentQuestion < paceLive) {
+        target = currentQuestion + 1; // still looking at closed questions
+      } else if (currentQuestion === paceLive && paceLive < last) {
+        // close the open question now: its leftover time is dropped
+        target = paceLive + 1;
+        writePaceEntry({
+          live: target,
+          endsAt: Date.now() + paceSecondsList[target] * 1000,
+        });
+      }
+    }
+    if (target === currentQuestion) return;
+    paceBookTime();
+    setCurrentQuestion(target);
+    persistProgressForLevel(selectedTech, selectedLevel, {
+      currentQuestion: target,
+      questionTimes: questionTimesRef.current,
+    });
+  };
+
+  // keep the clock ticking
+  useEffect(() => {
+    if (!paceActive) return undefined;
+    setPaceNow(Date.now());
+    const id = setInterval(() => setPaceNow(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [paceActive]);
+
+  // test is running but no clock saved (for example an older session):
+  // open the question the student is on
+  useEffect(() => {
+    if (!isPaced || !isQuizStarted || isSubmitted || reviewMode || paceEntry) return;
+    const live = Math.min(Math.max(0, currentQuestion), questions.length - 1);
+    writePaceEntry({ live, endsAt: Date.now() + paceSecondsList[live] * 1000 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPaced, isQuizStarted, isSubmitted, reviewMode, paceEntry]);
+
+  // time of the open question is over: open the next one (also catches up
+  // when the student was away); after the last question the test is submitted
+  useEffect(() => {
+    if (!paceActive || paceNow < paceEntry.endsAt) return;
+    let live = paceEntry.live;
+    let endsAt = paceEntry.endsAt;
+    while (paceNow >= endsAt) {
+      if (live >= questions.length - 1) {
+        if (!paceSubmitRef.current) {
+          paceSubmitRef.current = true;
+          handleTimeUp();
+        }
+        return;
+      }
+      live += 1;
+      endsAt += paceSecondsList[live] * 1000;
+    }
+    paceBookTime();
+    writePaceEntry({ live, endsAt });
+    setCurrentQuestion(live);
+    persistProgressForLevel(selectedTech, selectedLevel, {
+      currentQuestion: live,
+      questionTimes: questionTimesRef.current,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paceNow, paceActive]);
+
+  // never show a question that has not opened yet (for example after a refresh)
+  useEffect(() => {
+    if (paceActive && currentQuestion > paceLive) setCurrentQuestion(paceLive);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paceActive, paceLive, currentQuestion]);
+
+  // the test is over: forget the question clock
+  useEffect(() => {
+    if (isPaced && isSubmitted && paceEntry) writePaceEntry(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPaced, isSubmitted, paceEntry]);
+
+  // put the cursor in the answer box of the open question
+  useEffect(() => {
+    if (!paceActive) return;
+    const el = document.getElementById(`sm-answer-${currentQuestion}`);
+    if (el && !el.disabled) el.focus();
+  }, [paceActive, currentQuestion]);
+
   // The screen that is open now. A screen shows one question, or several
   // parts that belong together (same group in the CSV).
   const screens = buildScreens(questions);
@@ -5110,7 +5307,7 @@ const Sidebar = () => {
             data-1p-ignore="true"
             value={currentAnswer}
             onChange={(e) => handleShortAnswerChange(e.target.value, qi)}
-            disabled={!isQuizStarted || isSubmitted || reviewMode}
+            disabled={!isQuizStarted || isSubmitted || reviewMode || paceLocked(qi)}
             placeholder="Enter your answer..."
             className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-800 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100 disabled:cursor-not-allowed"
           />
@@ -5168,7 +5365,7 @@ const Sidebar = () => {
             <button
               key={index}
               onClick={() => handleAnswerSelect(index, qi)}
-              disabled={!isQuizStarted || isSubmitted || reviewMode}
+              disabled={!isQuizStarted || isSubmitted || reviewMode || paceLocked(qi)}
               className={`${sidebarStyles.optionButton} ${optionStyle.buttonClass} ${(isQuizStarted || reviewMode) && !isSubmitted && !reviewMode ? `${sidebarStyles.optionButtonHover}` : sidebarStyles.optionButtonDisabled}`}
             >
               <div className={sidebarStyles.optionContent}>
@@ -5270,7 +5467,7 @@ const Sidebar = () => {
         .replace(/grade|class|std|standard/g, "")
         .replace(/\s*(to)\s*/g, "-")
         .replace(/\s+/g, "");
-    const groupOptions = [
+    const defaultGroupOptions = [
       { key: "1-2", name: "Grade 1-2" },
       { key: "3-4", name: "Grade 3-4" },
       { key: "5-7", name: "Grade 5-7" },
@@ -5287,6 +5484,23 @@ const Sidebar = () => {
         time: lv ? lv.time : "",
       };
     });
+    // A personal link for a particular test: show only that test
+    const inviteTestName = getInviteTest();
+    const inviteTech = inviteTestName
+      ? technologies.find((x) => isInviteTest(x.name))
+      : null;
+    const inviteLevel = inviteTech ? getLevelsForTech(inviteTech.id)[0] : null;
+    const groupOptions = inviteTestName
+      ? [
+          {
+            id: inviteTech ? inviteTech.id : normalizeGroupName(inviteTestName),
+            name: inviteTech ? inviteTech.name : inviteTestName,
+            available: !!inviteTech,
+            questions: inviteLevel ? inviteLevel.questions : 0,
+            time: inviteLevel ? inviteLevel.time : "",
+          },
+        ]
+      : defaultGroupOptions;
     return (
       <DetailsScreen
         entryForm={entryForm}
@@ -5322,7 +5536,15 @@ const Sidebar = () => {
           ...(SHOW_TIMER
             ? ["The timer starts when your test opens, after the loading screen. It cannot be paused."]
             : []),
-          "You can move between questions using the Question Palette, or the Previous and Next buttons. You can change an answer any time before you submit.",
+          ...(isPaced
+            ? [
+                "Every question has its own timer. When it reaches zero, the next question opens by itself.",
+                "If you click Next before the time is over, that question closes and the time left is not added to the next question.",
+                "You can go back to look at an earlier question, but you cannot change its answer, and you cannot skip ahead.",
+              ]
+            : [
+                "You can move between questions using the Question Palette, or the Previous and Next buttons. You can change an answer any time before you submit.",
+              ]),
           "Your answers are saved automatically.",
           SHOW_TIMER
             ? "When the time is over, your test is submitted automatically. If you finish early, click Submit."
@@ -5530,12 +5752,15 @@ const Sidebar = () => {
                             <button
                               key={i}
                               type="button"
+                              disabled={isPaced && sc[0] > paceLive}
                               onClick={() => {
                                 handleDirectQuestionClick(sc[0]);
                                 if (windowWidth < 1024) setIsSidebarOpen(false);
                               }}
                               title={`Question ${i + 1}`}
-                              className={`relative flex h-9 items-center justify-center rounded-lg border text-sm font-semibold ${boxColor} ${
+                              className={`relative flex h-9 items-center justify-center rounded-lg border text-sm font-semibold ${
+                                isPaced && sc[0] > paceLive ? "cursor-not-allowed opacity-40" : ""
+                              } ${boxColor} ${
                                 sc.includes(currentQuestion)
                                   ? "ring-2 ring-indigo-500 ring-offset-1"
                                   : ""
@@ -5577,6 +5802,8 @@ const Sidebar = () => {
                             {unattemptedCount}
                           </span>
                         </div>
+                        {!isPaced && (
+                          <>
                         <div className="flex items-center justify-between">
                           <span className="flex items-center gap-2">
                             <span className="h-3 w-3 rounded bg-purple-600" />
@@ -5588,6 +5815,14 @@ const Sidebar = () => {
                           A green dot on a purple box means it is answered and
                           also marked for review.
                         </p>
+                          </>
+                        )}
+                        {isPaced && (
+                          <p className="pt-1 text-[11px] text-slate-500">
+                            Earlier questions can only be viewed. Questions
+                            ahead open one by one.
+                          </p>
+                        )}
                       </div>
 
                       {/* Submit button sits below the palette */}
@@ -6241,7 +6476,7 @@ const Sidebar = () => {
                           </div>
                           <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
                             <span className="font-medium text-slate-500">Test Name :</span>{" "}
-                            {groupName} Quiz
+                            {groupName}{/assessment|test|quiz/i.test(groupName) ? "" : " Quiz"}
                             {reviewMode && (
                               <span className="ml-3 rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-700">
                                 Review Mode
@@ -6313,6 +6548,51 @@ const Sidebar = () => {
               <div
                 className={`${sidebarStyles.questionCard} ${isCurrentAnswered ? "filled-question" : ""}`}
               >
+                {/* Paced test: timer of the open question */}
+                {paceActive && (
+                  <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-800">
+                        Question {currentQuestion + 1} of {questions.length}
+                      </p>
+                      {currentQuestion !== paceLive && (
+                        <p className="text-xs text-slate-500">
+                          This question is closed. You can only look at it.
+                        </p>
+                      )}
+                    </div>
+                    <div className="min-w-[150px] text-right">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        {currentQuestion === paceLive
+                          ? "Time for this question"
+                          : `Time for question ${paceLive + 1}`}
+                      </p>
+                      <p
+                        className={`text-3xl font-extrabold ${
+                          paceLeftSec <= 5 ? "text-red-600" : "text-slate-900"
+                        }`}
+                        style={{ fontVariantNumeric: "tabular-nums" }}
+                      >
+                        {Math.floor(paceLeftSec / 60)}:{String(paceLeftSec % 60).padStart(2, "0")}
+                      </p>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div
+                          className={`h-full rounded-full ${
+                            paceLeftSec <= 5 ? "bg-red-500" : "bg-green-600"
+                          }`}
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              (paceLeftMs / (paceSecondsList[paceLive] * 1000)) * 100,
+                            )}%`,
+                            transition: "width 250ms linear",
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Question status badge */}
                 <div className={sidebarStyles.questionHeader}>
                   <div className={sidebarStyles.questionIconContainer}>
@@ -6466,7 +6746,7 @@ const Sidebar = () => {
 
                 <div className={sidebarStyles.navRightContainer}>
                   {/* Mark for Review (purple) */}
-                  {!isSubmitted && !reviewMode && isQuizStarted && (
+                  {!isSubmitted && !reviewMode && isQuizStarted && !isPaced && (
                     <button
                       type="button"
                       onClick={toggleMarkForReview}

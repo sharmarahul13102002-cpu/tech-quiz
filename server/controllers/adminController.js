@@ -132,6 +132,8 @@ export const getStudentQuizzes = async (req, res) => {
         flashItems: q.flashItems || [],
         flashSeconds: q.flashSeconds || 0,
         timedSeconds: q.timedSeconds || 0,
+        // time for this one question (marks, section and level stay on the server)
+        questionSeconds: q.questionSeconds || 0,
       })),
     }));
 

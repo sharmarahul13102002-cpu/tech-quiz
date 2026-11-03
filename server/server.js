@@ -15,6 +15,9 @@ import userRoutes from "./routes/user.js";
 import proctoringRoutes from "./routes/proctoring.js";
 import analyticsRoutes from "./routes/analytics.js";
 import gamesRoutes from "./routes/games.js";
+import studentRoutes from "./routes/student.js";
+import liveAdminRoutes from "./routes/liveAdmin.js";
+import testInviteRoutes from "./routes/testInvites.js";
 
 const app = express();
 const PORT = process.env.PORT || 8080;
@@ -67,6 +70,7 @@ connectDB();
 
 app.use("/api/users", userRoutes);
 
+app.use("/api/admin/live", liveAdminRoutes);
 app.use("/api/admin", adminRoutes);
 
 app.use("/api/result", resultRoutes);
@@ -76,6 +80,10 @@ app.use("/api/proctoring", proctoringRoutes);
 app.use("/api/analytics", analyticsRoutes);
 
 app.use("/api/games", gamesRoutes);
+
+app.use("/api/student", studentRoutes);
+
+app.use("/api/test-invites", testInviteRoutes);
 
 
 // ==========================================

@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import GameLead from "../model/GameLead.js";
 import GamePlay from "../model/GamePlay.js";
+import Enrollment from "../model/Enrollment.js";
 
 // Free plays allowed per game. Change here (or set GAMES_FREE_PLAYS on Render).
 const FREE_PLAYS = Number(process.env.GAMES_FREE_PLAYS) || 5;
@@ -9,6 +10,10 @@ const clean = (v, max = 100) => String(v ?? "").trim().slice(0, max);
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const GAME_ID_RE = /^[a-z0-9-]{1,40}$/i;
+
+// Visitors = people who gave only name + email. Enrolled students have an enrollment number.
+const VISITOR = { enrollmentNo: { $in: [null, ""] } };
+const ENROLLED = { enrollmentNo: { $nin: [null, ""] } };
 
 // { "flash-anzan": 3, "hectoc": 5 }
 const playsFor = async (leadId) => {
@@ -33,7 +38,7 @@ export const registerLead = async (req, res) => {
     if (!EMAIL_RE.test(email)) return res.status(400).json({ message: "Please enter a valid email" });
 
     // Same person? (matched on the email; oldest record wins)
-    let lead = await GameLead.findOne({ email }).sort({ createdAt: 1 });
+    let lead = await GameLead.findOne({ email, ...VISITOR }).sort({ createdAt: 1 });
 
     if (lead) {
       lead.lastSeenAt = new Date();
@@ -57,6 +62,48 @@ export const registerLead = async (req, res) => {
 
 
 // ==========================================
+// POST /api/games/register-enrolled   (X-Student-Token header)
+// An enrolled student who is already signed in to the Student Dashboard
+// plays without any form. Plays are kept against the ENROLLMENT NUMBER
+// and are unlimited.
+// ==========================================
+export const registerEnrolled = async (req, res) => {
+  try {
+    const enrollmentNo = clean(req.student?.enrollmentNo, 60);
+    if (!enrollmentNo) return res.status(400).json({ message: "This sign-in is not a student sign-in" });
+
+    const enr = await Enrollment.findOne({ enrollmentNo, paymentStatus: { $ne: "pending" } }).lean();
+    if (!enr) return res.status(403).json({ message: "Enrollment not found" });
+
+    const name = enr.name;
+    const email = String(enr.parentEmail || enr.email || "").toLowerCase();
+    const update = { $set: { name, email, lastSeenAt: new Date() } };
+
+    let lead;
+    try {
+      lead = await GameLead.findOneAndUpdate({ enrollmentNo }, update, { new: true, upsert: true, setDefaultsOnInsert: true });
+    } catch (e) {
+      if (e?.code !== 11000) throw e; // two tabs created it at the same moment
+      lead = await GameLead.findOneAndUpdate({ enrollmentNo }, update, { new: true });
+    }
+
+    res.json({
+      leadId: lead._id,
+      name: lead.name,
+      email: lead.email,
+      enrollmentNo,
+      enrolled: true,
+      plays: await playsFor(lead._id),
+      freePlays: FREE_PLAYS,
+    });
+  } catch (err) {
+    console.error("games register-enrolled error:", err);
+    res.status(500).json({ message: "Something went wrong. Please try again." });
+  }
+};
+
+
+// ==========================================
 // GET /api/games/status/:leadId
 // ==========================================
 export const getStatus = async (req, res) => {
@@ -67,7 +114,7 @@ export const getStatus = async (req, res) => {
     const lead = await GameLead.findByIdAndUpdate(leadId, { lastSeenAt: new Date() }, { new: true });
     if (!lead) return res.status(404).json({ message: "Unknown user" });
 
-    res.json({ plays: await playsFor(lead._id), freePlays: FREE_PLAYS });
+    res.json({ plays: await playsFor(lead._id), freePlays: FREE_PLAYS, enrolled: !!lead.enrollmentNo });
   } catch (err) {
     console.error("games status error:", err);
     res.status(500).json({ message: "Something went wrong" });
@@ -90,8 +137,20 @@ export const recordPlay = async (req, res) => {
     if (!mongoose.isValidObjectId(leadId) || !GAME_ID_RE.test(gameId)) {
       return res.status(400).json({ message: "Invalid request" });
     }
-    if (!(await GameLead.exists({ _id: leadId }))) {
-      return res.status(404).json({ message: "Unknown user" });
+    const person = await GameLead.findById(leadId).select("enrollmentNo").lean();
+    if (!person) return res.status(404).json({ message: "Unknown user" });
+
+    // Enrolled student: unlimited plays, just count them (against the enrollment number)
+    if (person.enrollmentNo) {
+      const now = new Date();
+      const bump = () =>
+        GamePlay.updateOne(
+          { leadId, gameId },
+          { $inc: { count: 1 }, $set: { lastPlayedAt: now }, $setOnInsert: { firstPlayedAt: now, blocked: 0 } },
+          { upsert: true }
+        );
+      try { await bump(); } catch (e) { if (e?.code !== 11000) throw e; await bump(); }
+      return res.json({ allowed: true, plays: await playsFor(leadId), freePlays: FREE_PLAYS, enrolled: true });
     }
 
     // Make sure the (person, game) row exists
@@ -131,38 +190,45 @@ export const recordPlay = async (req, res) => {
 
 // ==========================================
 // ADMIN: GET /api/games/admin/leads
-// Everyone who signed in on the games website, with how many times
-// they played each game. (Admin only - see routes/games.js)
+// Two groups (see routes/games.js - admin only):
+//  - top level  = NOT enrolled visitors (name + email) - same as before
+//  - "enrolled" = students with an enrollment number
 // ==========================================
+const sumPlays = (rows) => {
+  const byLead = new Map(); // leadId -> { plays, total, blocked, hitLimit, lastPlayedAt }
+  const byGame = new Map(); // gameId -> { gameId, players, plays, hitLimit, blocked }
+  for (const r of rows) {
+    const key = String(r.leadId);
+    const L = byLead.get(key) || { plays: {}, total: 0, blocked: 0, hitLimit: false, lastPlayedAt: null };
+    L.plays[r.gameId] = r.count;
+    L.total += r.count;
+    L.blocked += r.blocked || 0;
+    if (r.count >= FREE_PLAYS) L.hitLimit = true;
+    if (r.lastPlayedAt && (!L.lastPlayedAt || r.lastPlayedAt > L.lastPlayedAt)) L.lastPlayedAt = r.lastPlayedAt;
+    byLead.set(key, L);
+
+    const G = byGame.get(r.gameId) || { gameId: r.gameId, players: 0, plays: 0, hitLimit: 0, blocked: 0 };
+    if (r.count > 0) G.players += 1;
+    G.plays += r.count;
+    if (r.count >= FREE_PLAYS) G.hitLimit += 1;
+    G.blocked += r.blocked || 0;
+    byGame.set(r.gameId, G);
+  }
+  return { byLead, byGame };
+};
+const EMPTY = { plays: {}, total: 0, blocked: 0, hitLimit: false, lastPlayedAt: null };
+
 export const getAdminLeads = async (req, res) => {
   try {
-    const peopleTotal = await GameLead.countDocuments({});
-    const leads = await GameLead.find({}).sort({ createdAt: -1 }).limit(5000).lean();
-    const ids = leads.map((l) => l._id);
-    const rows = await GamePlay.find({ leadId: { $in: ids } }).select("leadId gameId count blocked").lean();
-
-    const byLead = new Map(); // leadId -> { plays, total, blocked, hitLimit }
-    const byGame = new Map(); // gameId -> { gameId, players, plays, hitLimit, blocked }
-
-    for (const r of rows) {
-      const key = String(r.leadId);
-      const L = byLead.get(key) || { plays: {}, total: 0, blocked: 0, hitLimit: false };
-      L.plays[r.gameId] = r.count;
-      L.total += r.count;
-      L.blocked += r.blocked || 0;
-      if (r.count >= FREE_PLAYS) L.hitLimit = true;
-      byLead.set(key, L);
-
-      const G = byGame.get(r.gameId) || { gameId: r.gameId, players: 0, plays: 0, hitLimit: 0, blocked: 0 };
-      if (r.count > 0) G.players += 1;
-      G.plays += r.count;
-      if (r.count >= FREE_PLAYS) G.hitLimit += 1;
-      G.blocked += r.blocked || 0;
-      byGame.set(r.gameId, G);
-    }
+    // ---------- not enrolled ----------
+    const peopleTotal = await GameLead.countDocuments(VISITOR);
+    const leads = await GameLead.find(VISITOR).sort({ createdAt: -1 }).limit(5000).lean();
+    const rows = await GamePlay.find({ leadId: { $in: leads.map((l) => l._id) } })
+      .select("leadId gameId count blocked").lean();
+    const { byLead, byGame } = sumPlays(rows);
 
     const list = leads.map((l) => {
-      const L = byLead.get(String(l._id)) || { plays: {}, total: 0, blocked: 0, hitLimit: false };
+      const L = byLead.get(String(l._id)) || EMPTY;
       return {
         id: l._id,
         name: l.name,
@@ -177,6 +243,34 @@ export const getAdminLeads = async (req, res) => {
       };
     });
 
+    // ---------- enrolled ----------
+    const eLeads = await GameLead.find(ENROLLED).sort({ createdAt: -1 }).limit(5000).lean();
+    const eRows = await GamePlay.find({ leadId: { $in: eLeads.map((l) => l._id) } })
+      .select("leadId gameId count lastPlayedAt").lean();
+    const eSum = sumPlays(eRows);
+    const enrs = await Enrollment.find({ enrollmentNo: { $in: eLeads.map((l) => l.enrollmentNo) } })
+      .select("enrollmentNo grade parentEmail").lean();
+    const enrBy = new Map(enrs.map((e) => [e.enrollmentNo, e]));
+    const paidCount = await Enrollment.countDocuments({ paymentStatus: { $ne: "pending" }, enrollmentNo: { $nin: [null, ""] } });
+
+    const eList = eLeads.map((l) => {
+      const L = eSum.byLead.get(String(l._id)) || EMPTY;
+      const e = enrBy.get(l.enrollmentNo) || {};
+      return {
+        id: l._id,
+        enrollmentNo: l.enrollmentNo,
+        name: l.name,
+        grade: e.grade || "",
+        parentEmail: e.parentEmail || l.email,
+        createdAt: l.createdAt,
+        lastPlayedAt: L.lastPlayedAt,
+        plays: L.plays,
+        totalPlays: L.total,
+      };
+    });
+    const eTotalPlays = eList.reduce((a, l) => a + l.totalPlays, 0);
+    const ePlayed = eList.filter((l) => l.totalPlays > 0).length;
+
     res.json({
       freePlays: FREE_PLAYS,
       totals: {
@@ -188,6 +282,16 @@ export const getAdminLeads = async (req, res) => {
       },
       perGame: [...byGame.values()].sort((a, b) => b.plays - a.plays),
       leads: list,
+      enrolled: {
+        totals: {
+          people: ePlayed, // enrolled students who played
+          totalPlays: eTotalPlays,
+          avgPerStudent: ePlayed ? Math.round((eTotalPlays / ePlayed) * 10) / 10 : 0,
+          neverPlayed: Math.max(0, paidCount - ePlayed),
+        },
+        perGame: [...eSum.byGame.values()].sort((a, b) => b.plays - a.plays),
+        leads: eList,
+      },
     });
   } catch (err) {
     console.error("games admin error:", err);

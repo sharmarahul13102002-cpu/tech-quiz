@@ -152,11 +152,31 @@ const markAnswers = (quiz, rawAnswers) => {
     const questions = quiz.questions || [];
     let correct = 0;
     let wrong = 0;
+    let marksGot = 0;
+    let marksTotal = 0;
+    const sectionMap = new Map();
     const storedAnswers = [];
     const answerReveal = [];
 
+    // Marks of one question (default 1) and the section total
+    const marksOf = (q) => {
+        const m = Number(q && q.marks);
+        return Number.isFinite(m) && m >= 0 ? m : 1;
+    };
+    const addToSection = (q, got, total) => {
+        const name = String((q && q.section) || "").trim();
+        if (!name) return;
+        const row = sectionMap.get(name) || { section: name, got: 0, total: 0 };
+        row.got += got;
+        row.total += total;
+        sectionMap.set(name, row);
+    };
+
     questions.forEach((q, index) => {
         const ua = rawAnswers[index];
+        const qMarks = marksOf(q);
+        marksTotal += qMarks;
+        addToSection(q, 0, qMarks);
         const correctIndex = getCorrectIndex(q);
         const shortQ = isShortAnswerQuestion(q);
 
@@ -173,8 +193,11 @@ const markAnswers = (quiz, rawAnswers) => {
         if (shortQ) {
             const correctText = String(q.answerText || "").trim();
             storedAnswers.push(String(ua).trim().slice(0, 300));
-            if (correctText && answersMatch(ua, correctText)) correct++;
-            else wrong++;
+            if (correctText && answersMatch(ua, correctText)) {
+                correct++;
+                marksGot += qMarks;
+                addToSection(q, qMarks, 0);
+            } else wrong++;
             return;
         }
 
@@ -186,6 +209,8 @@ const markAnswers = (quiz, rawAnswers) => {
         );
         if (Number.isInteger(picked) && correctIndex >= 0 && picked === correctIndex) {
             correct++;
+            marksGot += qMarks;
+            addToSection(q, qMarks, 0);
         } else {
             wrong++;
         }
@@ -198,6 +223,9 @@ const markAnswers = (quiz, rawAnswers) => {
         wrong,
         total,
         accuracy: total > 0 ? Math.round((correct / total) * 100) : 0,
+        marksGot,
+        marksTotal,
+        sectionScores: Array.from(sectionMap.values()),
         storedAnswers,
         answerReveal
     };
@@ -508,6 +536,12 @@ export const CreatemyResult = async (req, res) => {
             wrong: marks.wrong,
 
             accuracy: marks.accuracy,
+
+            marksGot: marks.marksGot,
+
+            marksTotal: marks.marksTotal,
+
+            sectionScores: marks.sectionScores,
 
             answers: marks.storedAnswers,
 

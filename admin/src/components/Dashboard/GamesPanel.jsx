@@ -5,9 +5,10 @@ import { useApi } from "../../services/api/api.js";
 
 /* =========================================================
    SPEED MATH GAMES (admin only)
-   Shows everyone who signed in on the games website
-   (name and email) and how many times they played
-   each game. Free plays are 5 per game.
+   Two tabs:
+   - Not enrolled: visitors who gave name and email (5 free plays per game)
+   - Enrolled: students signed in with their enrollment number
+     (unlimited plays, shown by enrollment number)
    ========================================================= */
 
 // Names of the games. If a new game is added on the games website,
@@ -42,6 +43,18 @@ const StatCard = ({ label, value, hint }) => (
 
 const PAGE = 50;
 
+const TabButton = ({ active, onClick, children }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
+      active ? "bg-orange-500 text-white shadow" : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+    }`}
+  >
+    {children}
+  </button>
+);
+
 const GamesPanel = () => {
   const { request } = useApi();
 
@@ -51,6 +64,7 @@ const GamesPanel = () => {
   const [search, setSearch] = useState("");
   const [onlyLimit, setOnlyLimit] = useState(false);
   const [visible, setVisible] = useState(PAGE);
+  const [tab, setTab] = useState("visitors"); // "visitors" = not enrolled, "enrolled"
 
   const load = async () => {
     try {
@@ -70,20 +84,25 @@ const GamesPanel = () => {
   }, []);
 
   const freePlays = data?.freePlays || 5;
-  const t = data?.totals;
-  const perGame = data?.perGame || [];
+  // Old server (without the enrolled part) -> only the "Not enrolled" tab works
+  const isEnr = tab === "enrolled" && !!data?.enrolled;
+  const view = isEnr ? data.enrolled : data;
+  const t = view?.totals;
+  const perGame = view?.perGame || [];
+  const visitorCount = data?.totals?.people ?? 0;
+  const enrolledCount = data?.enrolled?.leads?.length ?? 0;
   const maxGamePlays = Math.max(...perGame.map((g) => g.plays), 1);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (data?.leads || []).filter((l) => {
-      if (onlyLimit && !l.hitLimit) return false;
+    return (view?.leads || []).filter((l) => {
+      if (!isEnr && onlyLimit && !l.hitLimit) return false;
       if (!q) return true;
-      return [l.name, l.email, l.mobile].some((v) => String(v || "").toLowerCase().includes(q));
+      return [l.enrollmentNo, l.name, l.email, l.parentEmail, l.mobile].some((v) => String(v || "").toLowerCase().includes(q));
     });
-  }, [data, search, onlyLimit]);
+  }, [view, search, onlyLimit, isEnr]);
 
-  useEffect(() => setVisible(PAGE), [search, onlyLimit]);
+  useEffect(() => setVisible(PAGE), [search, onlyLimit, tab]);
 
   const downloadExcel = () => {
     if (!data) return;
@@ -93,7 +112,7 @@ const GamesPanel = () => {
     XLSX.utils.book_append_sheet(
       wb,
       XLSX.utils.json_to_sheet(
-        filtered.map((l) => {
+        (isEnr ? data.leads : filtered).map((l) => {
           const row = {
             Name: l.name,
             Email: l.email,
@@ -110,13 +129,36 @@ const GamesPanel = () => {
           return row;
         })
       ),
-      "People"
+      "Not enrolled"
     );
+
+    if (data.enrolled) {
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(
+          (isEnr ? filtered : data.enrolled.leads).map((l) => {
+            const row = {
+              "Enrollment number": l.enrollmentNo,
+              Student: l.name,
+              Grade: l.grade || "",
+              "Parent email": l.parentEmail || "",
+              "Last played": fmtDate(l.lastPlayedAt),
+            };
+            gameIds.forEach((id) => {
+              row[gameName(id)] = l.plays?.[id] || 0;
+            });
+            row["Total plays"] = l.totalPlays;
+            return row;
+          })
+        ),
+        "Enrolled"
+      );
+    }
 
     XLSX.utils.book_append_sheet(
       wb,
       XLSX.utils.json_to_sheet(
-        perGame.map((g) => ({
+        (data.perGame || []).map((g) => ({
           Game: gameName(g.gameId),
           "People who played": g.players,
           "Total plays": g.plays,
@@ -124,10 +166,10 @@ const GamesPanel = () => {
           "Tries after the limit": g.blocked,
         }))
       ),
-      "Games"
+      "Games (not enrolled)"
     );
 
-    XLSX.writeFile(wb, "speed_math_games_signins.xlsx");
+    XLSX.writeFile(wb, "speed_math_games.xlsx");
   };
 
   return (
@@ -136,7 +178,7 @@ const GamesPanel = () => {
         <div>
           <h2 className="text-xl font-bold text-gray-800">Speed Math Games</h2>
           <p className="text-sm text-gray-500 mt-1">
-            Who signed in on the games website and how many times each person played each game ({freePlays} free plays per game).
+            Who plays on the games website. Visitors get {freePlays} free plays per game; enrolled students play without a limit.
           </p>
         </div>
         <div className="flex gap-2">
@@ -168,12 +210,36 @@ const GamesPanel = () => {
 
         {data ? (
           <>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <StatCard label="People signed in" value={t.people} hint="Name and email given" />
-              <StatCard label="Total plays" value={t.totalPlays} hint="All games together" />
-              <StatCard label={`Reached ${freePlays} plays`} value={t.reachedLimit} hint="Used all free plays of a game" />
-              <StatCard label="Signed in, never played" value={t.neverPlayed} hint="Filled the form only" />
+            <div className="flex flex-wrap gap-2">
+              <TabButton active={!isEnr} onClick={() => setTab("visitors")}>
+                Not enrolled ({visitorCount})
+              </TabButton>
+              <TabButton active={isEnr} onClick={() => setTab("enrolled")}>
+                Enrolled ({enrolledCount})
+              </TabButton>
             </div>
+
+            {tab === "enrolled" && !data.enrolled ? (
+              <p className="rounded-lg bg-yellow-50 px-4 py-3 text-sm text-yellow-700">
+                The server has not been updated for enrolled students yet.
+              </p>
+            ) : null}
+
+            {isEnr ? (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <StatCard label="Enrolled who played" value={t.people} hint="Signed in with enrollment number" />
+                <StatCard label="Total plays" value={t.totalPlays} hint="All games together" />
+                <StatCard label="Average per student" value={t.avgPerStudent} hint="Plays per student who played" />
+                <StatCard label="Enrolled, never played" value={t.neverPlayed} hint="Has an enrollment number, no plays" />
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <StatCard label="People signed in" value={t.people} hint="Name and email given" />
+                <StatCard label="Total plays" value={t.totalPlays} hint="All games together" />
+                <StatCard label={`Reached ${freePlays} plays`} value={t.reachedLimit} hint="Used all free plays of a game" />
+                <StatCard label="Signed in, never played" value={t.neverPlayed} hint="Filled the form only" />
+              </div>
+            )}
 
             <div>
               <h3 className="mb-3 text-sm font-semibold text-gray-700">Plays per game</h3>
@@ -203,20 +269,22 @@ const GamesPanel = () => {
             <div>
               <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <h3 className="text-sm font-semibold text-gray-700">
-                  People ({filtered.length}
-                  {t.people > t.shown ? ` of ${t.people}, newest ${t.shown} shown` : ""})
+                  {isEnr ? "Enrolled students" : "People"} ({filtered.length}
+                  {!isEnr && t.people > t.shown ? ` of ${t.people}, newest ${t.shown} shown` : ""})
                 </h3>
                 <div className="flex flex-wrap items-center gap-3">
-                  <label className="inline-flex items-center gap-2 text-sm text-gray-600">
-                    <input type="checkbox" checked={onlyLimit} onChange={(e) => setOnlyLimit(e.target.checked)} />
-                    Only people who reached {freePlays} plays
-                  </label>
+                  {!isEnr ? (
+                    <label className="inline-flex items-center gap-2 text-sm text-gray-600">
+                      <input type="checkbox" checked={onlyLimit} onChange={(e) => setOnlyLimit(e.target.checked)} />
+                      Only people who reached {freePlays} plays
+                    </label>
+                  ) : null}
                   <div className="relative">
                     <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                     <input
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Search name or email"
+                      placeholder={isEnr ? "Search enrollment number or name" : "Search name or email"}
                       className="w-64 rounded-lg border border-gray-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-indigo-500"
                     />
                   </div>
@@ -224,7 +292,49 @@ const GamesPanel = () => {
               </div>
 
               {filtered.length === 0 ? (
-                <p className="text-sm text-gray-500">{data.leads.length === 0 ? "Nobody has signed in yet." : "No one matches."}</p>
+                <p className="text-sm text-gray-500">{(view.leads || []).length === 0 ? (isEnr ? "No enrolled student has opened the games yet." : "Nobody has signed in yet.") : "No one matches."}</p>
+              ) : (
+                isEnr ? (
+                <div className="overflow-x-auto rounded-xl border border-gray-200">
+                  <table className="min-w-full text-sm">
+                    <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">
+                      <tr>
+                        <th className="px-4 py-3">Enrollment no.</th>
+                        <th className="px-4 py-3">Student</th>
+                        <th className="px-4 py-3">Grade</th>
+                        <th className="px-4 py-3">Parent email</th>
+                        <th className="px-4 py-3">Plays per game</th>
+                        <th className="px-4 py-3 text-right">Total</th>
+                        <th className="px-4 py-3">Last played</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {filtered.slice(0, visible).map((l) => (
+                        <tr key={l.id} className="align-top">
+                          <td className="px-4 py-3 whitespace-nowrap font-mono text-xs font-semibold text-gray-800">{l.enrollmentNo}</td>
+                          <td className="px-4 py-3 font-medium text-gray-800">{l.name}</td>
+                          <td className="px-4 py-3 text-gray-600">{l.grade || "—"}</td>
+                          <td className="px-4 py-3 text-gray-600">{l.parentEmail || "—"}</td>
+                          <td className="px-4 py-3">
+                            {Object.keys(l.plays || {}).length === 0 ? (
+                              <span className="text-gray-400">—</span>
+                            ) : (
+                              <div className="flex flex-wrap gap-1.5">
+                                {Object.entries(l.plays).map(([id, n]) => (
+                                  <span key={id} className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-700">
+                                    {gameName(id)} {n}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold text-gray-800">{l.totalPlays}</td>
+                          <td className="px-4 py-3 whitespace-nowrap text-gray-500">{l.lastPlayedAt ? fmtDate(l.lastPlayedAt) : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               ) : (
                 <div className="overflow-x-auto rounded-xl border border-gray-200">
                   <table className="min-w-full text-sm">
@@ -269,6 +379,7 @@ const GamesPanel = () => {
                     </tbody>
                   </table>
                 </div>
+                )
               )}
 
               {filtered.length > visible ? (
