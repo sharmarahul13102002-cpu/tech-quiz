@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Plus, RefreshCw, Send, X } from "lucide-react";
+import { Check, Plus, RefreshCw, Send, X } from "lucide-react";
 import { useApi } from "../../services/api/api.js";
 
 /* =========================================================
@@ -14,6 +14,29 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const MAX_PEOPLE = 50;
 const SAVED_KEY = "sendTestMail";
 const BLANK = { name: "", email: "" };
+
+// Common spelling mistakes in the part after the @ (we offer the correct one)
+const TYPO_DOMAINS = {
+  "gmial.com": "gmail.com",
+  "gmai.com": "gmail.com",
+  "gamil.com": "gmail.com",
+  "gmail.con": "gmail.com",
+  "gmail.co": "gmail.com",
+  "gmail.cm": "gmail.com",
+  "yaho.com": "yahoo.com",
+  "yahoo.con": "yahoo.com",
+  "hotmial.com": "hotmail.com",
+  "hotmail.con": "hotmail.com",
+  "outlok.com": "outlook.com",
+  "outlook.con": "outlook.com",
+};
+const firstLetter = (s) => (String(s || "?").trim().charAt(0) || "?").toUpperCase();
+// A steady colour for each e-mail, so the same person always gets the same circle
+const circleColor = (s) => {
+  let h = 0;
+  for (const ch of String(s || "")) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return `hsl(${h} 55% 40%)`;
+};
 
 const fmtDate = (d) => {
   const x = new Date(d);
@@ -114,10 +137,49 @@ const SendTestPanel = () => {
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState(null);
 
+  // E-mail suggestions: which row has the list open, and which suggestion is highlighted
+  const [sugFor, setSugFor] = useState(null);
+  const [sugIdx, setSugIdx] = useState(0);
+
   const filled = useMemo(() => people.filter((p) => p.name.trim() || p.email.trim()), [people]);
   const badRows = filled.filter((p) => p.name.trim().length < 2 || !EMAIL_RE.test(p.email.trim()));
   const hasLink = body.includes("{link}");
   const canSend = filled.length > 0 && filled.length <= MAX_PEOPLE && badRows.length === 0 && hasLink && !sending && !!tpl && !!classGroup;
+
+  // People we already sent a test to (for the e-mail suggestions)
+  const known = useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    for (const i of data?.invites || []) {
+      const name = String(i.name || "").trim();
+      const email = String(i.email || "").trim();
+      if (!email) continue;
+      const key = `${name.toLowerCase()}|${email.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ name, email });
+    }
+    return out;
+  }, [data]);
+
+  const suggestionsFor = (i) => {
+    const p = people[i];
+    const q = String(p?.email || "").trim().toLowerCase();
+    if (!q) return [];
+    const myName = String(p?.name || "").trim().toLowerCase();
+    return known
+      .filter(
+        (k) =>
+          (k.email.toLowerCase().includes(q) || k.name.toLowerCase().includes(q)) &&
+          !(k.email.toLowerCase() === q && k.name.toLowerCase() === myName)
+      )
+      .slice(0, 5);
+  };
+
+  const pickSuggestion = (i, k) => {
+    setPeople((ps) => ps.map((p, j) => (j === i ? { name: k.name, email: k.email } : p)));
+    setSugFor(null);
+  };
 
   // Tests that are uploaded in the admin panel (Quiz Creation)
   useEffect(() => {
@@ -291,15 +353,77 @@ const SendTestPanel = () => {
       <div className="p-5 space-y-5">
         {/* PEOPLE */}
         <div className="space-y-3">
-          {people.map((p, i) => (
-            <div key={i} className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+          {people.map((p, i) => {
+            const sg = sugFor === i ? suggestionsFor(i) : [];
+            const em = p.email.trim();
+            const emailOk = EMAIL_RE.test(em);
+            const typoFix = emailOk ? TYPO_DOMAINS[em.split("@")[1].toLowerCase()] : "";
+            const chipName = p.name.trim() || em.split("@")[0];
+            return (
+            <div key={i} className="space-y-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
               <div>
                 <label htmlFor={`invName${i}`} className={labelCls}>Candidate name</label>
                 <input id={`invName${i}`} value={p.name} onChange={(e) => setPerson(i, "name", e.target.value)} placeholder="Ankit Sharma" className={inputCls} />
               </div>
-              <div>
+              <div className="relative">
                 <label htmlFor={`invEmail${i}`} className={labelCls}>Candidate e-mail</label>
-                <input id={`invEmail${i}`} type="email" value={p.email} onChange={(e) => setPerson(i, "email", e.target.value)} placeholder="ankit@gmail.com" className={inputCls} />
+                <input
+                  id={`invEmail${i}`}
+                  type="email"
+                  value={p.email}
+                  autoComplete="off"
+                  onChange={(e) => {
+                    setPerson(i, "email", e.target.value);
+                    setSugFor(i);
+                    setSugIdx(0);
+                  }}
+                  onFocus={() => {
+                    setSugFor(i);
+                    setSugIdx(0);
+                  }}
+                  onBlur={() => setTimeout(() => setSugFor((cur) => (cur === i ? null : cur)), 150)}
+                  onKeyDown={(e) => {
+                    if (!sg.length) return;
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setSugIdx((x) => Math.min(x + 1, sg.length - 1));
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setSugIdx((x) => Math.max(x - 1, 0));
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      pickSuggestion(i, sg[Math.min(sugIdx, sg.length - 1)]);
+                    } else if (e.key === "Escape") {
+                      setSugFor(null);
+                    }
+                  }}
+                  placeholder="ankit@gmail.com"
+                  className={inputCls}
+                />
+                {sg.length > 0 ? (
+                  <div role="listbox" className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg">
+                    {sg.map((k, n) => (
+                      <button
+                        key={`${k.name}|${k.email}`}
+                        type="button"
+                        role="option"
+                        aria-selected={n === sugIdx}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => pickSuggestion(i, k)}
+                        className={`flex w-full items-center gap-3 px-3 py-2 text-left ${n === sugIdx ? "bg-indigo-50" : "hover:bg-gray-50"}`}
+                      >
+                        <span className="flex h-8 w-8 flex-none items-center justify-center rounded-full text-sm font-bold text-white" style={{ background: circleColor(k.email) }}>
+                          {firstLetter(k.name || k.email)}
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-semibold text-gray-800">{k.name || k.email}</span>
+                          <span className="block truncate text-xs text-gray-500">{k.email}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
               <button
                 type="button"
@@ -310,7 +434,29 @@ const SendTestPanel = () => {
                 <X size={16} />
               </button>
             </div>
-          ))}
+            {typoFix ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg bg-orange-50 px-3 py-2 text-sm text-orange-800">
+                <span>
+                  Did you mean <b>{em.split("@")[0]}@{typoFix}</b>?
+                </span>
+                <button type="button" onClick={() => setPerson(i, "email", `${em.split("@")[0]}@${typoFix}`)} className="font-semibold underline">
+                  Fix it
+                </button>
+              </div>
+            ) : emailOk ? (
+              <span className="inline-flex max-w-full items-center gap-2 rounded-full border border-gray-200 bg-indigo-50 py-1 pl-1 pr-3 text-sm text-gray-700">
+                <span className="flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-bold text-white" style={{ background: circleColor(em) }}>
+                  {firstLetter(chipName)}
+                </span>
+                <span className="min-w-0 truncate">
+                  <b className="font-semibold text-gray-800">{chipName}</b> <span className="text-gray-500">{em}</span>
+                </span>
+                <Check size={15} className="flex-none text-green-700" aria-label="E-mail looks right" />
+              </span>
+            ) : null}
+            </div>
+            );
+          })}
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={addPerson} disabled={people.length >= MAX_PEOPLE} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50">
               <Plus size={15} /> Add person
