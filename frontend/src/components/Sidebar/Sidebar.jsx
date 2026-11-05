@@ -4972,6 +4972,10 @@ const Sidebar = () => {
   const [paceStore, setPaceStore] = useState(() => readPaceStore(PACE_KEY));
   const [paceNow, setPaceNow] = useState(Date.now());
   const paceSubmitRef = useRef(false);
+  const paceEntryRef = useRef(null);
+  const paceWriteRef = useRef(null);
+  const paceLastTickRef = useRef(0);
+  const paceShownRef = useRef(-1);
 
   useEffect(() => {
     setPaceStore(readPaceStore(PACE_KEY));
@@ -4993,6 +4997,8 @@ const Sidebar = () => {
   };
 
   const paceEntry = isPaced ? paceStore[selectedTech] : null;
+  paceEntryRef.current = paceEntry;
+  paceWriteRef.current = writePaceEntry;
   const paceLive = paceEntry
     ? Math.min(Math.max(0, Number(paceEntry.live) || 0), questions.length - 1)
     : 0;
@@ -5043,11 +5049,34 @@ const Sidebar = () => {
     });
   };
 
-  // keep the clock ticking
+  // keep the clock ticking.
+  // Lag-proof: if the screen froze (slow laptop, busy camera check) the
+  // frozen time is added back to the question, so lag never eats a question.
+  // The screen is redrawn only when the shown second changes (not 4x a second),
+  // which keeps typing smooth.
   useEffect(() => {
     if (!paceActive) return undefined;
+    paceLastTickRef.current = Date.now();
+    paceShownRef.current = -1;
     setPaceNow(Date.now());
-    const id = setInterval(() => setPaceNow(Date.now()), 250);
+    const id = setInterval(() => {
+      const now = Date.now();
+      const gap = now - paceLastTickRef.current;
+      paceLastTickRef.current = now;
+      const entry = paceEntryRef.current;
+      if (!entry) return;
+      let endsAt = entry.endsAt;
+      const frozen = gap > 1200;
+      if (frozen) {
+        endsAt += Math.min(gap - 250, 30000); // give the frozen time back
+        paceWriteRef.current({ live: entry.live, endsAt });
+      }
+      const leftSec = Math.ceil(Math.max(0, endsAt - now) / 1000);
+      if (frozen || leftSec !== paceShownRef.current || now >= endsAt) {
+        paceShownRef.current = leftSec;
+        setPaceNow(now);
+      }
+    }, 250);
     return () => clearInterval(id);
   }, [paceActive]);
 
@@ -6625,7 +6654,7 @@ const Sidebar = () => {
                               100,
                               (paceLeftMs / (paceSecondsList[paceLive] * 1000)) * 100,
                             )}%`,
-                            transition: "width 250ms linear",
+                            transition: "width 1000ms linear",
                           }}
                         />
                       </div>
