@@ -97,6 +97,46 @@ const MAX_NO_PERSON_WARNINGS = WARNINGS_BEFORE_AUTO_SUBMIT;
 const MAX_SCREENSHOT_WARNINGS = WARNINGS_BEFORE_AUTO_SUBMIT;
 
 // Text shown in a warning: how many warnings are left.
+// A sum written one number under the other (a question text with line breaks):
+//   20,581
+// + 24,515
+// The sign stays on the left, the numbers line up on the right, and a line is
+// drawn under the last number. A one-line question is shown exactly as before.
+const StackedText = ({ text }) => {
+  const raw = String(text ?? "");
+  if (!raw.includes("\n")) return raw;
+  const rows = raw
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const m = l.match(/^([+\u2212\u00D7\u00F7-])\s+(.+)$/);
+      return m ? { op: m[1], num: m[2] } : { op: "", num: l };
+    });
+  if (rows.length < 2) return raw.replace(/\s+/g, " ").trim();
+  return (
+    <span style={{ display: "inline-block", textAlign: "left", lineHeight: 1.6 }}>
+      <span
+        style={{
+          display: "grid",
+          gridTemplateColumns: "auto auto",
+          columnGap: "0.8em",
+          justifyContent: "start",
+          fontVariantNumeric: "tabular-nums",
+        }}
+      >
+        {rows.map((r, i) => (
+          <React.Fragment key={i}>
+            <span>{r.op}</span>
+            <span style={{ textAlign: "right" }}>{r.num}</span>
+          </React.Fragment>
+        ))}
+      </span>
+      <span style={{ display: "block", borderTop: "2px solid currentColor", marginTop: "4px" }} />
+    </span>
+  );
+};
+
 const afterWarningText = (used, total) =>
   used >= total
     ? "This was your last warning. If it happens again, your test will be submitted automatically."
@@ -5226,7 +5266,7 @@ const Sidebar = () => {
   const renderQuestionText = (qi) => {
     const q = questions[qi];
     const text = String(q?.question ?? "");
-    if (blankCountOf(q) < 2) return text;
+    if (blankCountOf(q) < 2) return <StackedText text={text} />;
     const values = blankValuesOf(qi);
     const locked = !isQuizStarted || isSubmitted || reviewMode;
     let bi = -1;

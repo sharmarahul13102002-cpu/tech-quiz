@@ -55,6 +55,46 @@ const parseFlashItems = (raw) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
+// A sum written one number under the other (a question text with line breaks):
+//   20,581
+// + 24,515
+// The sign stays on the left, the numbers line up on the right, and a line is
+// drawn under the last number. A one-line question is shown exactly as before.
+const StackedText = ({ text }) => {
+  const raw = String(text ?? "");
+  if (!raw.includes("\n")) return raw;
+  const rows = raw
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const m = l.match(/^([+\u2212\u00D7\u00F7-])\s+(.+)$/);
+      return m ? { op: m[1], num: m[2] } : { op: "", num: l };
+    });
+  if (rows.length < 2) return raw.replace(/\s+/g, " ").trim();
+  return (
+    <span style={{ display: "inline-block", textAlign: "left", lineHeight: 1.6 }}>
+      <span
+        style={{
+          display: "grid",
+          gridTemplateColumns: "auto auto",
+          columnGap: "0.8em",
+          justifyContent: "start",
+          fontVariantNumeric: "tabular-nums",
+        }}
+      >
+        {rows.map((r, i) => (
+          <React.Fragment key={i}>
+            <span>{r.op}</span>
+            <span style={{ textAlign: "right" }}>{r.num}</span>
+          </React.Fragment>
+        ))}
+      </span>
+      <span style={{ display: "block", borderTop: "2px solid currentColor", marginTop: "4px" }} />
+    </span>
+  );
+};
+
 // Small box in the admin preview: shows the picture and/or the flash numbers
 // of a question, so the admin can check them before saving the quiz.
 const QuestionExtras = ({ q }) => {
@@ -2505,8 +2545,7 @@ const Dashboard = () => {
                                     dashboardStyles.previewQuestion
                                   }
                                 >
-                                  {q.groupText ||
-                                    parts[0].question}
+                                  <StackedText text={q.groupText || parts[0].question} />
                                 </h4>
                               </div>
 
@@ -2520,7 +2559,7 @@ const Dashboard = () => {
                                       <span className="mr-2 text-indigo-600">
                                         ({String.fromCharCode(97 + k)})
                                       </span>
-                                      {part.question}
+                                      <StackedText text={part.question} />
                                     </p>
 
                                     <QuestionExtras q={part} />
@@ -2625,7 +2664,7 @@ const Dashboard = () => {
                                 dashboardStyles.previewQuestion
                               }
                             >
-                              {q.question}
+                              <StackedText text={q.question} />
                             </h4>
                           </div>
 
