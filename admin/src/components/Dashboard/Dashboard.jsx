@@ -2045,7 +2045,8 @@ const Dashboard = () => {
               key={t.id}
               type="button"
               onClick={() => changeTab(t.id)}
-              className={`flex min-w-[150px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 py-3 text-sm font-bold transition ${
+              style={{ minWidth: "max-content" }}
+              className={`flex flex-1 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-5 py-3 text-sm font-bold transition ${
                 activeTab === t.id
                   ? "bg-[#e5672b] text-white shadow-[0_3px_0_#b44e1f]"
                   : "text-gray-500 hover:bg-gray-100 hover:text-gray-800"
