@@ -36,6 +36,14 @@ const PROCTORING_LABEL = {
   issues: "Had technical issues",
 };
 
+// A test is 30 minutes long. "Started, not finished" with recent activity = still being taken.
+const IN_PROGRESS_MINUTES = 35;
+const unfinishedLabel = (student) => {
+  const t = student && student.lastActive ? new Date(student.lastActive).getTime() : 0;
+  if (t && Date.now() - t <= IN_PROGRESS_MINUTES * 60 * 1000) return "In progress";
+  return "Left unfinished";
+};
+
 const STATUS_LABEL = {
   completed: "Completed",
   not_finished: "Started, not finished",
@@ -58,6 +66,7 @@ const AUTO_SUBMIT_TEXT = {
   forbidden_object: "Phone or book seen again after the warnings",
   screenshot_attempt: "Screenshot tried again after the warnings",
   no_person: "No person in the camera again after the warnings",
+  voice_detected: "Another voice heard again after the warnings",
 };
 
 const COLOR = {
@@ -191,7 +200,12 @@ const studentRowsForExcel = (list) =>
     Email: s.email || "—",
     Class: s.grade || "—",
     "Last active": s.lastActive ? fmtDate(s.lastActive) : "—",
-    Status: s.status === "completed" && s.autoSubmitted ? "Auto-submitted" : STATUS_LABEL[s.status] || s.status,
+    Status:
+      s.status === "completed" && s.autoSubmitted
+        ? "Auto-submitted"
+        : s.status === "not_finished"
+          ? unfinishedLabel(s)
+          : STATUS_LABEL[s.status] || s.status,
     "Submitted as": submittedAsText(s) || "—",
     Correct: s.correct ?? "—",
     "Total Questions": s.totalQuestions ?? "—",
@@ -405,7 +419,10 @@ const DonutChart = ({ parts, centerLabel }) => {
         {parts.map((p) => (
           <div key={p.label} className="my-2 flex items-center gap-2 text-sm">
             <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: p.color }} />
-            <span className="flex-1 text-gray-700">{p.label}</span>
+            <span className="flex-1 text-gray-700">
+              {p.label}
+              {p.note ? <span className="ml-2 text-xs font-medium text-gray-400">({p.note})</span> : null}
+            </span>
             <b className="text-gray-800">{p.value}</b>
             <span className="w-10 text-right text-gray-500">{total > 0 ? Math.round((p.value * 100) / total) : 0}%</span>
           </div>
@@ -491,9 +508,20 @@ const GroupedBars = ({ groups, series, height = 230 }) => {
 
 const StatusChip = ({ student }) => {
   const key = student.status === "completed" && student.autoSubmitted ? "auto_submitted" : student.status;
-  const [bg, fg] = STATUS_CHIP[key] || STATUS_CHIP.not_signed_in;
-  const text = key === "auto_submitted" ? "Auto-submitted" : STATUS_LABEL[student.status] || student.status;
-  const title = key === "auto_submitted" ? AUTO_SUBMIT_TEXT[student.submissionReason] || "" : "";
+  const [bg, fg] =
+    (unfinishedLabel(student) === "In progress" && key === "not_finished"
+      ? ["#dbeafe", "#1e40af"]
+      : STATUS_CHIP[key]) || STATUS_CHIP.not_signed_in;
+  const unfinished = key === "not_finished" ? unfinishedLabel(student) : "";
+  const text = key === "auto_submitted" ? "Auto-submitted" : unfinished || STATUS_LABEL[student.status] || student.status;
+  const title =
+    key === "auto_submitted"
+      ? AUTO_SUBMIT_TEXT[student.submissionReason] || ""
+      : unfinished === "In progress"
+        ? "Test started and active in the last 35 minutes - the student may still be taking it"
+        : unfinished
+          ? "Test started but not submitted, and no activity for over 35 minutes"
+          : "";
   return (
     <span
       title={title}
@@ -570,11 +598,15 @@ const AnalyticsPanel = () => {
   const counts = studentData?.counts;
   // the pie counts every different student once
   const pie = studentData?.people || counts;
+  // A student who took two different classes is one student but two tests.
+  // When the two numbers differ, the number of tests is printed next to the label.
+  const testsNote = (key) =>
+    counts && pie && counts[key] !== pie[key] ? `${counts[key]} tests` : "";
   const pieParts = pie
     ? isAll
       ? [
-          { label: "Completed the test", value: pie.completed, color: COLOR.done },
-          { label: "Started, not finished", value: pie.not_finished, color: COLOR.started },
+          { label: "Completed the test", value: pie.completed, color: COLOR.done, note: testsNote("completed") },
+          { label: "Started, not finished", value: pie.not_finished, color: COLOR.started, note: testsNote("not_finished") },
           { label: "Signed in, did not start", value: pie.signed_in_only, color: COLOR.signed },
           { label: "No sign-in recorded", value: pie.not_signed_in, color: COLOR.never },
         ]

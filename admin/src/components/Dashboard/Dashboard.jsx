@@ -1664,6 +1664,7 @@ const Dashboard = () => {
         if (reason === "forbidden_object") return "Auto submitted - phone / book seen again after the warnings";
         if (reason === "screenshot_attempt") return "Auto submitted - screenshot taken again after the warnings";
         if (reason === "no_person") return "Auto submitted - no person in camera again after the warnings";
+        if (reason === "voice_detected") return "Auto submitted - another voice heard again after the warnings";
         if (reason === "screen_navigation_warning") return "Left quiz screen before submission";
         if (reason === "time_up") return "Time limit exceeded";
         return "Manual submission";
@@ -3417,15 +3418,15 @@ const Dashboard = () => {
                 <div className="py-16 text-center text-gray-500">No snapshots found for this test.</div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                  {evidenceSnapshots.map((item) => (
-                    <div key={item._id} className="overflow-hidden rounded-xl border border-gray-200 bg-gray-50">
+                  {[...evidenceSnapshots].sort((a, b) => (b.eventType === "registered_photo") - (a.eventType === "registered_photo")).map((item) => (
+                    <div key={item._id} className={`overflow-hidden rounded-xl border bg-gray-50 ${item.eventType === "registered_photo" ? "border-emerald-400 ring-2 ring-emerald-200" : "border-gray-200"}`}>
                       <img src={imageSrc(item.imageUrl)} alt={item.eventType || "Proctoring evidence"} className="h-52 w-full object-cover bg-black" />
                       <div className="p-3">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="rounded-full bg-indigo-100 px-2 py-1 text-xs font-bold text-indigo-700">{(item.eventType || "periodic").replaceAll("_", " ")}</span>
+                          <span className={`rounded-full px-2 py-1 text-xs font-bold ${item.eventType === "registered_photo" ? "bg-emerald-100 text-emerald-700" : "bg-indigo-100 text-indigo-700"}`}>{item.eventType === "registered_photo" ? "registered photo" : (item.eventType || "periodic").replaceAll("_", " ")}</span>
                           <span className="text-xs text-gray-500">{item.capturedAt ? new Date(item.capturedAt).toLocaleTimeString() : ""}</span>
                         </div>
-                        <p className="mt-2 text-xs text-gray-600">{item.eventType === "periodic" ? "Periodic evidence" : `Proctoring event: ${(item.eventType || "evidence").replaceAll("_", " ")}`}</p>
+                        <p className="mt-2 text-xs text-gray-600">{item.eventType === "registered_photo" ? "Photo taken by the student before the test started (green circle)" : item.eventType === "periodic" ? "Periodic evidence" : `Proctoring event: ${(item.eventType || "evidence").replaceAll("_", " ")}`}</p>
                       </div>
                     </div>
                   ))}

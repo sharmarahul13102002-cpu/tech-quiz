@@ -530,6 +530,7 @@ const AUTO_SUBMIT_REASONS = [
   "forbidden_object",
   "screenshot_attempt",
   "no_person",
+  "voice_detected",
 ];
 
 const STATUS_RANK = { completed: 4, not_finished: 3, signed_in_only: 2, not_signed_in: 1 };

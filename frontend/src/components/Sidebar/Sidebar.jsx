@@ -39,6 +39,15 @@ import DetailsScreen from "../DetailsScreen/DetailsScreen";
 import InstructionsScreen from "../InstructionsScreen/InstructionsScreen";
 import WelcomeHero from "../WelcomeHero/WelcomeHero";
 import PostLoginLoader from "../WelcomeHero/PostLoginLoader";
+import SelfieCheck from "./SelfieCheck";
+import { dedupeBoxes,
+  createTracker,
+  updateTracker,
+  countLiveExtras,
+  mouthOpening,
+  lipsAreMoving,
+  voiceShare,
+} from "./liveTracker";
 import { useUser, useClerk, useAuth } from "@clerk/react";
 import {
   sidebarStyles,
@@ -89,6 +98,8 @@ const WARNINGS_BEFORE_AUTO_SUBMIT = 3;
 const MAX_SCREEN_VIOLATIONS = WARNINGS_BEFORE_AUTO_SUBMIT + 1;
 // Multiple people in front of the camera: this many warnings, then auto-submit.
 const MAX_MULTIPLE_PEOPLE_WARNINGS = WARNINGS_BEFORE_AUTO_SUBMIT;
+// Another voice heard while the student's own lips are not moving.
+const MAX_VOICE_WARNINGS = WARNINGS_BEFORE_AUTO_SUBMIT;
 // Phone / book seen in the camera view.
 const MAX_OBJECT_WARNINGS = WARNINGS_BEFORE_AUTO_SUBMIT;
 // No person in the camera (test is paused each time).
@@ -1037,6 +1048,19 @@ const Sidebar = () => {
   const lastCountLogRef = useRef("");
   const personMultipleRef = useRef(false);
   const personStreakRef = useRef(0);
+  // Real person or a picture on the wall: faces / people are followed over time.
+  const faceTrackerRef = useRef(createTracker());
+  const personTrackerRef = useRef(createTracker());
+  // Voice: warnings given, and how much the student's lips moved while sound was heard.
+  const voiceWarningCountRef = useRef(0);
+  const lipSamplesRef = useRef([]);
+  const lipTimerRef = useRef(null);
+  // Selfie taken before the test.
+  const selfieBlobRef = useRef(null);
+  const selfieFaceFracRef = useRef(0);
+  const selfieDescriptorRef = useRef(null);
+  const [selfieUrl, setSelfieUrl] = useState("");
+  const [showSelfieStep, setShowSelfieStep] = useState(false);
   const singlePersonStreakRef = useRef(0);
   const noFaceStreakRef = useRef(0);
   const faceBackStreakRef = useRef(0);
@@ -1083,11 +1107,11 @@ const Sidebar = () => {
     return true;
   };
 
-  const captureProctoringSnapshot = async (eventType = "periodic") => {
+  const captureProctoringSnapshot = async (eventType = "periodic", readyBlob = null) => {
     // Do not use isQuizStarted here. React state updates are asynchronous, and
     // this function is also called from the start sequence before the next render.
     // proctoringActiveRef is the authoritative guard for an active evidence session.
-    if (!proctoringActiveRef.current || cameraLostRef.current || !cameraStreamRef.current || !cameraVideoRef.current) {
+    if (!proctoringActiveRef.current || cameraLostRef.current || !cameraStreamRef.current || (!readyBlob && !cameraVideoRef.current)) {
       console.warn("PROCTORING SNAPSHOT SKIPPED: camera/session not ready", {
         eventType,
         active: proctoringActiveRef.current,
@@ -1098,20 +1122,23 @@ const Sidebar = () => {
     }
 
     const video = cameraVideoRef.current;
-    if (!video.videoWidth || !video.videoHeight) return;
+    if (!readyBlob && (!video.videoWidth || !video.videoHeight)) return;
 
     try {
-      const canvas = document.createElement("canvas");
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
+      let blob = readyBlob;
+      if (!blob) {
+        const canvas = document.createElement("canvas");
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
 
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-      const blob = await new Promise((resolve) =>
-        canvas.toBlob(resolve, "image/jpeg", 0.72)
-      );
+        blob = await new Promise((resolve) =>
+          canvas.toBlob(resolve, "image/jpeg", 0.72)
+        );
+      }
       if (!blob) return;
 
       const token = await getToken();
@@ -1376,16 +1403,46 @@ const Sidebar = () => {
 
           // People (whole body / head and shoulders) big enough to be a real
           // person in front of the camera, not a small picture on the wall.
+          // They are followed over time: a person in a photo frame never
+          // moves, a real second person does.
           const vw = cameraVideoRef.current.videoWidth || 640;
           const vh = cameraVideoRef.current.videoHeight || 480;
-          const peopleSeen = (result?.detections || []).filter(
-            (d) =>
-              (d.categories || []).some((c) => c.categoryName === "person") &&
-              (d.boundingBox?.width ?? vw) >= vw * 0.12 &&
-              (d.boundingBox?.height ?? vh) >= vh * 0.2
-          ).length;
-          personStreakRef.current = peopleSeen >= 2 ? personStreakRef.current + 1 : 0;
-          personMultipleRef.current = personStreakRef.current >= 2;
+          const personBoxes = (result?.detections || [])
+            .filter(
+              (d) =>
+                (d.categories || []).some((c) => c.categoryName === "person") &&
+                (d.boundingBox?.width ?? vw) >= vw * 0.12 &&
+                (d.boundingBox?.height ?? vh) >= vh * 0.2
+            )
+            .map((d) => {
+              const bb = d.boundingBox || {};
+              const x0 = bb.originX ?? 0;
+              const y0 = bb.originY ?? 0;
+              const w = bb.width ?? vw;
+              const h = bb.height ?? vh;
+              return { x0, y0, x1: x0 + w, y1: y0 + h, h, cx: x0 + w / 2, cy: y0 + h / 2, w };
+            })
+            .sort((a, b) => b.w * b.h - a.w * a.h);
+          // One body can be reported twice (head-and-shoulders and whole
+          // body): a box whose centre is inside a bigger box is the same person.
+          const personsOnce = [];
+          personBoxes.forEach((b) => {
+            if (!personsOnce.some((o) => b.cx > o.x0 && b.cx < o.x1 && b.cy > o.y0 && b.cy < o.y1)) {
+              personsOnce.push(b);
+            }
+          });
+          const personNow = Date.now();
+          updateTracker(personTrackerRef.current, personsOnce, personNow, vw);
+          const livePeople = countLiveExtras(personTrackerRef.current, personNow, vw, {
+            activeMs: 7000,
+            minSamples: 3,
+            minMotion: 0.02,
+            stillBigMs: 30000,
+            stillBigSamples: 8,
+            minStreak: 2,
+          });
+          personStreakRef.current = livePeople.extras;
+          personMultipleRef.current = livePeople.extras >= 1;
           [
             ["phone", "cell phone", "phone_detected", "A mobile phone was seen in the camera view. Phones are not allowed during the test. This has been recorded."],
             ["book", "book", "book_detected", "A book or notebook was seen in the camera view. Books are not allowed during the test. This has been recorded."],
@@ -1442,7 +1499,12 @@ const Sidebar = () => {
       }
       if (tries < 25) identityRefTimerRef.current = setTimeout(gather, 800);
     };
-    gather();
+    if (selfieDescriptorRef.current) {
+      // The clear selfie is the reference for "same person all the way through"
+      referenceDescriptorRef.current = selfieDescriptorRef.current;
+    } else {
+      gather();
+    }
 
     identityCheckIntervalRef.current = setInterval(async () => {
       if (!proctoringActiveRef.current || cameraLostRef.current || identityBusyRef.current) return;
@@ -1488,6 +1550,45 @@ const Sidebar = () => {
     }
   };
 
+  // Another voice was heard while the student's lips were not moving.
+  // Warning 1-3: a message. 4th time: the test is submitted automatically.
+  // Only refs are used here because this runs from a timer started earlier.
+  const handleVoiceIncident = async (lipsNotMeasured) => {
+    const count = voiceWarningCountRef.current + 1;
+    voiceWarningCountRef.current = count;
+    addDeviceEvent(
+      "voice_detected",
+      lipsNotMeasured
+        ? `Voices heard, lips not measured (time ${count})`
+        : `Another voice heard while the student's lips were not moving (time ${count})`
+    );
+
+    if (count <= MAX_VOICE_WARNINGS) {
+      setDeviceWarning(
+        `${lipsNotMeasured ? "Talking or voices were heard." : "Another voice was heard while your lips were not moving."} Please stay silent and be alone during the test. This is warning ${count} of ${MAX_VOICE_WARNINGS}. ${afterWarningText(count, MAX_VOICE_WARNINGS)} This has been recorded.`
+      );
+      return;
+    }
+
+    hasAutoSubmittedRef.current = true;
+    autoSubmissionInProgressRef.current = true;
+    setShowNavigationWarning(false);
+    setShowStudentDetailsModal(false);
+    setShowSubmitModal(false);
+    setDeviceWarning(
+      "Another voice was heard again. This has been recorded. Your test is being submitted automatically."
+    );
+    try {
+      await captureProctoringSnapshot("voice_detected");
+    } catch {
+      /* the photo never stops the submit */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    if (confirmSubmitRef.current) {
+      await confirmSubmitRef.current("voice_detected");
+    }
+  };
+
   const startVoiceMonitoring = async () => {
     try {
       if (!cameraStreamRef.current || voiceCheckIntervalRef.current) return;
@@ -1509,13 +1610,46 @@ const Sidebar = () => {
       audioSourceRef.current = { source, stream: audioStream };
 
       const data = new Uint8Array(analyser.fftSize);
-      // Talking = loud sound in at least 5 of the last 8 seconds.
-      // Only the loudness is measured. Nothing is recorded or stored.
+      const freq = new Uint8Array(analyser.frequencyBinCount);
+      const binHz = audioContext.sampleRate / analyser.fftSize;
+      // Another voice = a human voice in at least 5 of the last 8 seconds
+      // while the student's own lips are NOT moving.
+      // Only the loudness and the sound shape are measured. Nothing is recorded or stored.
       const loudSeconds = [];
       let lastVoiceWarningAt = 0;
+      let lastLoudAt = 0;
+      lipSamplesRef.current = [];
+      voiceWarningCountRef.current = 0;
+      let lipBusy = false;
+
+      // Measures how much the mouth opens (only while there is sound, so it
+      // costs nothing when the room is quiet).
+      const sampleLip = async () => {
+        const api = faceApiRef.current;
+        const video = cameraVideoRef.current;
+        if (lipBusy || !api || !video || !video.videoWidth) return;
+        if (!proctoringActiveRef.current || cameraLostRef.current) return;
+        lipBusy = true;
+        try {
+          const found = await api
+            .detectSingleFace(video, new api.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 }))
+            .withFaceLandmarks(true);
+          const mar = found ? mouthOpening(found.landmarks.positions) : null;
+          if (mar !== null) {
+            lipSamplesRef.current.push({ t: Date.now(), mar });
+            if (lipSamplesRef.current.length > 60) lipSamplesRef.current.shift();
+          }
+        } catch (error) {
+          /* a missed measurement is fine */
+        } finally {
+          lipBusy = false;
+        }
+      };
+
       voiceCheckIntervalRef.current = setInterval(() => {
         if (!proctoringActiveRef.current) return;
         analyser.getByteTimeDomainData(data);
+        analyser.getByteFrequencyData(freq);
         let sum = 0;
         for (let i = 0; i < data.length; i++) {
           const normalized = (data[i] - 128) / 128;
@@ -1524,10 +1658,20 @@ const Sidebar = () => {
         const rms = Math.sqrt(sum / data.length);
         if (rms > 0.08) recordProctoringEvent("voice_activity");
 
-        loudSeconds.push(rms > 0.06);
+        const now = Date.now();
+        const loud = rms > 0.06;
+        if (loud) {
+          lastLoudAt = now;
+          if (!lipTimerRef.current) lipTimerRef.current = setInterval(sampleLip, 500);
+        } else if (lipTimerRef.current && now - lastLoudAt > 5000) {
+          clearInterval(lipTimerRef.current);
+          lipTimerRef.current = null;
+        }
+
+        // a human voice: loud AND the sound sits in the speech range
+        loudSeconds.push(loud && voiceShare(freq, binHz) >= 0.3);
         if (loudSeconds.length > 8) loudSeconds.shift();
         const loudCount = loudSeconds.filter(Boolean).length;
-        const now = Date.now();
         if (
           loudSeconds.length >= 8 &&
           loudCount >= 5 &&
@@ -1535,11 +1679,12 @@ const Sidebar = () => {
           !hasAutoSubmittedRef.current &&
           !autoSubmissionInProgressRef.current
         ) {
+          // true = the student's own lips were moving (own voice), false = lips
+          // still (someone else is talking), null = could not be measured
+          const lipsMoving = lipsAreMoving(lipSamplesRef.current, now);
+          if (lipsMoving === true) return;
           lastVoiceWarningAt = now;
-          addDeviceEvent("voice_detected", "Talking or voices heard during the test");
-          setDeviceWarning(
-            "Talking or voices were heard. Please stay silent and be alone during the test. This has been recorded."
-          );
+          handleVoiceIncident(lipsMoving === null);
         }
       }, 1000);
     } catch (error) {
@@ -1565,6 +1710,8 @@ const Sidebar = () => {
     proctoringIntervalRef.current = null;
     faceCheckIntervalRef.current = null;
     voiceCheckIntervalRef.current = null;
+    if (lipTimerRef.current) clearInterval(lipTimerRef.current);
+    lipTimerRef.current = null;
 
     if (faceDetectorRef.current) {
       try { faceDetectorRef.current.close(); } catch (error) { console.error(error); }
@@ -1735,6 +1882,10 @@ const Sidebar = () => {
     lastFaceCountRef.current = 0;
     personMultipleRef.current = false;
     personStreakRef.current = 0;
+    faceTrackerRef.current = createTracker();
+    personTrackerRef.current = createTracker();
+    voiceWarningCountRef.current = 0;
+    lipSamplesRef.current = [];
     singlePersonStreakRef.current = 0;
     noFaceStreakRef.current = 0;
     faceBackStreakRef.current = 0;
@@ -1747,6 +1898,15 @@ const Sidebar = () => {
     setShowMultiplePeopleWarning(false);
     setMultiplePeopleWarningMessage("");
     setProctoringStatus("Monitoring");
+
+    // The registered (selfie) photo is saved first, so the admin sees it at the top.
+    if (selfieBlobRef.current) {
+      try {
+        await captureProctoringSnapshot("registered_photo", selfieBlobRef.current);
+      } catch {
+        /* the photo never stops the test */
+      }
+    }
 
     // Mandatory first evidence image. Wait for the upload to finish before
     // starting the 30-second periodic timer. This guarantees 1 test_start image.
@@ -1776,8 +1936,12 @@ const Sidebar = () => {
           const faceSize = (d) => d?.boundingBox?.width ?? videoWidth;
           const faceScore = (d) => d?.categories?.[0]?.score ?? 1;
           // Strict: used to decide "nobody is there" (wall photos are ignored).
+          // With the selfie, a face that is much smaller than the student's own
+          // face (a small picture on the wall, under half its size) is not counted either.
+          const selfieFaceW = selfieFaceFracRef.current > 0 ? selfieFaceFracRef.current * videoWidth : 0;
+          const minFaceW = Math.max(videoWidth * 0.08, selfieFaceW * 0.5);
           const count = allFaces.filter(
-            (d) => faceScore(d) >= 0.6 && faceSize(d) >= videoWidth * 0.08
+            (d) => faceScore(d) >= 0.6 && faceSize(d) >= minFaceW
           ).length;
           // Loose: used to decide "more than one person" (smaller / turned
           // faces of a second person also count).
@@ -1786,15 +1950,35 @@ const Sidebar = () => {
           ).length;
           lastFaceCountRef.current = count;
 
+          // Follow every face over time. Only a REAL, LIVING second person
+          // counts: not a photo on the wall (still), not a small face.
+          const trackNow = Date.now();
+          updateTracker(
+            faceTrackerRef.current,
+            dedupeBoxes(
+              allFaces
+                .filter((d) => faceScore(d) >= 0.5 && faceSize(d) >= videoWidth * 0.06)
+                .map((d) => ({
+                  cx: (d.boundingBox?.originX ?? 0) + faceSize(d) / 2,
+                  cy: (d.boundingBox?.originY ?? 0) + (d.boundingBox?.height ?? 0) / 2,
+                  w: faceSize(d),
+                }))
+            ),
+            trackNow,
+            videoWidth
+          );
+          const liveFaces = countLiveExtras(faceTrackerRef.current, trackNow, videoWidth);
+
           // Console help: shows when the number of faces / people changes.
-          const countKey = `${allFaces.length}-${count}-${looseCount}-${personStreakRef.current}`;
+          const countKey = `${allFaces.length}-${count}-${looseCount}-${liveFaces.extras}-${personStreakRef.current}`;
           if (countKey !== lastCountLogRef.current) {
             lastCountLogRef.current = countKey;
             console.log("PROCTOR CHECK", {
               facesSeen: allFaces.length,
               realFaces: count,
               looseFaces: looseCount,
-              peopleStreak: personStreakRef.current,
+              liveSecondFaces: liveFaces.extras,
+              liveSecondPeople: personStreakRef.current,
             });
           }
 
@@ -1831,9 +2015,9 @@ const Sidebar = () => {
             }
           }
 
-          // More than one person: two faces, or two people (body) seen by the
-          // object detector in 2 checks in a row.
-          if (looseCount >= 2 || personMultipleRef.current) {
+          // More than one person: a second LIVE face, or a second LIVE person
+          // (body) seen by the object detector.
+          if (liveFaces.extras >= 1 || personMultipleRef.current) {
             singlePersonStreakRef.current = 0;
             await handleMultiplePeopleDetected();
           } else {
@@ -2808,6 +2992,10 @@ const Sidebar = () => {
     setCameraError("");
     setProctoringStatus("Ready");
     setProctoringConsent(false);
+    selfieBlobRef.current = null;
+    selfieFaceFracRef.current = 0;
+    selfieDescriptorRef.current = null;
+    setSelfieUrl("");
 
     setStudentInfo((prev) => ({
       name: prev.name || "",
@@ -2934,11 +3122,70 @@ const Sidebar = () => {
         }
       }
 
-      // Everything is ready: show the banner loading screen.
-      setShowStartLoading(true);
+      // Everything is ready: first the selfie (green circle), then the
+      // banner loading screen.
+      selfieBlobRef.current = null;
+      selfieFaceFracRef.current = 0;
+      selfieDescriptorRef.current = null;
+      setSelfieUrl("");
+      setShowSelfieStep(true);
     } finally {
       setIsStartingTest(false);
     }
+  };
+
+  // ---------- Selfie before the test ----------
+  // Face boxes for the selfie screen (the same detector the test uses).
+  const detectFacesForSelfie = async (video) => {
+    const detector = await initializeFaceDetection();
+    if (!detector || !video || !video.videoWidth) return null;
+    const result = detector.detectForVideo(video, Date.now());
+    return {
+      vw: video.videoWidth,
+      vh: video.videoHeight,
+      faces: (result?.detections || []).map((d) => ({
+        x: d.boundingBox?.originX ?? 0,
+        y: d.boundingBox?.originY ?? 0,
+        w: d.boundingBox?.width ?? 0,
+        h: d.boundingBox?.height ?? 0,
+        score: d.categories?.[0]?.score ?? 1,
+      })),
+    };
+  };
+
+  // The face "fingerprint" of the selfie (128 numbers, the picture is not
+  // needed for this). Used later to check it is the same person.
+  const prepareSelfieDescriptor = async (url) => {
+    const api = await loadFaceApi();
+    if (!api) return;
+    const img = new Image();
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = reject;
+      img.src = url;
+    });
+    const found = await api
+      .detectSingleFace(img, new api.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
+      .withFaceLandmarks(true)
+      .withFaceDescriptor();
+    selfieDescriptorRef.current = found?.descriptor || null;
+  };
+
+  const handleSelfieDone = ({ blob, url, faceFrac }) => {
+    selfieBlobRef.current = blob;
+    selfieFaceFracRef.current = faceFrac || 0;
+    selfieDescriptorRef.current = null;
+    setSelfieUrl(url);
+    prepareSelfieDescriptor(url).catch((error) => console.error("SELFIE FACE ERROR:", error));
+    setShowSelfieStep(false);
+    setShowStartLoading(true);
+  };
+
+  const handleSelfieBack = () => {
+    setShowSelfieStep(false);
+    stopCamera();
+    exitFullscreen();
+    setProctoringStatus("Ready");
   };
 
   // Called when the 4 second loading screen is finished.
@@ -4478,12 +4725,14 @@ const Sidebar = () => {
     const isForbiddenObjectAutoSubmit = submissionReason === "forbidden_object";
     const isScreenshotAutoSubmit = submissionReason === "screenshot_attempt";
     const isNoPersonAutoSubmit = submissionReason === "no_person";
+    const isVoiceAutoSubmit = submissionReason === "voice_detected";
     const isProctoringAutoSubmit =
       isScreenAutoSubmit ||
       isMultiplePeopleAutoSubmit ||
       isForbiddenObjectAutoSubmit ||
       isScreenshotAutoSubmit ||
-      isNoPersonAutoSubmit;
+      isNoPersonAutoSubmit ||
+      isVoiceAutoSubmit;
 
     if (isProctoringAutoSubmit) {
       autoSubmissionInProgressRef.current = true;
@@ -5582,6 +5831,20 @@ const Sidebar = () => {
     );
   }
 
+  // Selfie step (green circle) before the test opens.
+  if (showSelfieStep) {
+    return (
+      <WelcomeHero showText={false}>
+        <SelfieCheck
+          stream={cameraStream}
+          detect={detectFacesForSelfie}
+          onDone={handleSelfieDone}
+          onBack={handleSelfieBack}
+        />
+      </WelcomeHero>
+    );
+  }
+
   // Banner-only loading screen (4 seconds) before the test opens.
   if (showStartLoading) {
     return (
@@ -5745,12 +6008,28 @@ const Sidebar = () => {
             </div>
           </div>
 
+          {/* Registered (selfie) photo, under the Speed Math heading */}
+          {isQuizStarted && !isSubmitted && selfieUrl && (
+            <div className="mx-auto mt-3 flex flex-col items-center">
+              <div className="relative h-[140px] w-[140px] overflow-hidden rounded-2xl border-[3px] border-emerald-500 bg-white shadow-lg">
+                <img
+                  src={selfieUrl}
+                  alt="Registered photo"
+                  className="h-full w-full object-cover"
+                />
+                <span className="absolute inset-x-0 bottom-0 bg-emerald-600 py-0.5 text-center text-[11px] font-semibold text-white">
+                  Registered ✓
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Sidebar Content */}
           <div className={sidebarStyles.sidebarContent}>
             {isQuizStarted && !isSubmitted ? (
               // While a test is running, the list of tests is hidden so the
               // student cannot open or switch to another test.
-              <div className="mx-2 mt-4 rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-center">
+              <div className="mx-2 mt-3 rounded-xl border border-indigo-100 bg-indigo-50 p-3 text-center">
                 <p className="text-sm font-semibold text-indigo-700">
                   Test in progress
                 </p>
