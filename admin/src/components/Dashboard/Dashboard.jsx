@@ -2,11 +2,15 @@ import React, { useEffect, useState, useRef } from "react";
 import AnalyticsPanel from "./AnalyticsPanel.jsx";
 import GamesPanel from "./GamesPanel.jsx";
 import SendTestPanel from "./SendTestPanel.jsx";
+import PilotResponsesPanel from "./PilotResponsesPanel.jsx";
 import EnrollmentsPanel from "./EnrollmentsPanel.jsx";
 import LiveClassesPanel from "./LiveClassesPanel.jsx";
 import AttendancePanel from "./AttendancePanel.jsx";
 import RankingPanel from "./RankingPanel.jsx";
 import ReportCard from "./ReportCard.jsx";
+import BatchesPanel from "./BatchesPanel.jsx";
+import TeachersPanel from "./TeachersPanel.jsx";
+import { TOPICS, detectTopic } from "./topicDetect.js";
 import {
   Upload,
   Users,
@@ -222,7 +226,7 @@ const Dashboard = () => {
   const [activeTab, setActiveTab] = useState(() => {
     try {
       const saved = sessionStorage.getItem("adminTab");
-      return ["quiz", "test", "sendtest", "enrollments", "liveclasses", "attendance", "games", "report"].includes(saved) ? saved : "quiz";
+      return ["quiz", "test", "sendtest", "pilot", "enrollments", "liveclasses", "attendance", "games", "report", "batches", "teachers"].includes(saved) ? saved : "quiz";
     } catch {
       return "quiz";
     }
@@ -1397,6 +1401,16 @@ const Dashboard = () => {
       return;
     }
 
+    /* TOPIC of every question: the CSV "Section"/"Topic" value if there is one,
+       otherwise the question is read and a main topic is chosen (the admin can change it
+       in the preview before saving). */
+    parsedQuestions.forEach((q) => {
+      if (!q.section) {
+        q.section = detectTopic(q.question);
+        q.topicAuto = true;
+      }
+    });
+
     console.log(
       "FINAL PARSED QUESTIONS:",
       parsedQuestions
@@ -1466,6 +1480,33 @@ const Dashboard = () => {
       grade.trim().toLowerCase()
   );
 
+  // change the topic of one question in the preview
+  const changeTopic = (index, value) => {
+    setQuestions((prev) =>
+      prev.map((x, i) => (i === index ? { ...x, section: value, topicAuto: false } : x))
+    );
+  };
+
+  const topicEditor = (q) => (
+    <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+      <span className="font-semibold text-gray-600">Topic:</span>
+      <select
+        value={q.section || ""}
+        onChange={(e) => changeTopic(questions.indexOf(q), e.target.value)}
+        className="rounded-lg border-2 border-gray-200 bg-white px-2 py-1 text-sm outline-none focus:border-[#e5672b]"
+      >
+        <option value="">Not sure</option>
+        {TOPICS.map((t) => (
+          <option key={t} value={t}>
+            {t}
+          </option>
+        ))}
+        {q.section && !TOPICS.includes(q.section) && <option value={q.section}>{q.section}</option>}
+      </select>
+      {q.topicAuto && q.section && <span className="text-xs text-gray-500">(found automatically)</span>}
+    </div>
+  );
+
   const handleSubmit = async () => {
     if (!validateForm()) {
       setToast({
@@ -1494,7 +1535,7 @@ const Dashboard = () => {
       const payload = {
         grade: grade.trim(),
         timeLimit: parseInt(timeLimit, 10),
-        questions,
+        questions: questions.map(({ topicAuto, ...rest }) => rest),
         totalQuestions: questions.length,
       };
 
@@ -2036,11 +2077,14 @@ const Dashboard = () => {
             { id: "quiz", label: "Quiz Creation", icon: "\u{1F4DD}" },
             { id: "test", label: "Enrollment Test Data", icon: "\u{1F4CA}" },
             { id: "sendtest", label: "Send Test", icon: "\u2709\uFE0F" },
+            { id: "pilot", label: "Registrations", icon: "\u{1F4CB}" },
             { id: "enrollments", label: "Enrollments", icon: "\u{1F465}" },
             { id: "liveclasses", label: "Live Classes", icon: "\u{1F3A5}" },
             { id: "attendance", label: "Attendance", icon: "\u2705" },
             { id: "games", label: "Speed Math Games", icon: "\u{1F3AE}" },
             { id: "report", label: "Report Cards", icon: "\u{1F4C4}" },
+            { id: "batches", label: "Batches", icon: "\u{1F3EB}" },
+            { id: "teachers", label: "Teachers", icon: "\u{1F9D1}\u200D\u{1F3EB}" },
           ].map((t) => (
             <button
               key={t.id}
@@ -2483,6 +2527,44 @@ const Dashboard = () => {
                   </div>
                 </div>
 
+                {/* TOPICS FOUND IN THIS TEST */}
+                {(() => {
+                  const byTopic = new Map();
+                  questions.forEach((q, i) => {
+                    const k = q.section || "Not sure";
+                    if (!byTopic.has(k)) byTopic.set(k, []);
+                    byTopic.get(k).push(i + 1);
+                  });
+                  const rank = (n) => (TOPICS.indexOf(n) === -1 ? 99 : TOPICS.indexOf(n));
+                  const rows = Array.from(byTopic.entries()).sort((a, b) => rank(a[0]) - rank(b[0]));
+                  const unsure = byTopic.get("Not sure")?.length || 0;
+                  return (
+                    <div className="mx-4 mb-4 rounded-2xl border-2 border-[#e5672b]/30 bg-[#fff7f2] p-4">
+                      <h4 className="mb-1 text-base font-bold text-[#1f2547]">Topics in this test</h4>
+                      <p className="mb-3 text-sm text-gray-600">
+                        Every question was read and given a main topic. You can change the topic of any question below.
+                        The report card and the e-mail will use these topics.
+                      </p>
+                      <div className="space-y-2">
+                        {rows.map(([name, nums]) => (
+                          <div key={name} className="text-sm">
+                            <span className="mr-2 inline-block rounded-full bg-[#1f2547] px-3 py-0.5 font-bold text-white">
+                              {name} · {nums.length}
+                            </span>
+                            <span className="text-gray-600">Q{nums.join(", Q")}</span>
+                          </div>
+                        ))}
+                      </div>
+                      {unsure > 0 && (
+                        <p className="mt-3 text-sm text-amber-700">
+                          {unsure} question{unsure === 1 ? "" : "s"} marked "Not sure". Please choose a topic for
+                          them below, or leave them as they are (they still count in the total score).
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* QUESTION LIST */}
 
                 <div
@@ -2565,6 +2647,7 @@ const Dashboard = () => {
                                     </p>
 
                                     <QuestionExtras q={part} />
+                                    {topicEditor(part)}
 
                                     {part.type === "mcq" ? (
                                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -2671,6 +2754,7 @@ const Dashboard = () => {
                           </div>
 
                           <QuestionExtras q={q} />
+                          {topicEditor(q)}
 
                           {/* MCQ PREVIEW */}
 
@@ -3294,6 +3378,11 @@ const Dashboard = () => {
           <SendTestPanel />
         </div>
 
+        {/* TAB: REGISTRATIONS (children who filled the registration form, send their test link) */}
+        <div className={activeTab === "pilot" ? "" : "hidden"}>
+          <PilotResponsesPanel />
+        </div>
+
         {/* TAB: ENROLLMENTS (who enrolled, in which plan) */}
         <div className={activeTab === "enrollments" ? "" : "hidden"}>
           <EnrollmentsPanel />
@@ -3319,6 +3408,15 @@ const Dashboard = () => {
         {/* TAB 4: REPORT CARDS */}
         <div className={activeTab === "report" ? "" : "hidden"}>
           <ReportCard results={studentResults} quizzes={allQuizzes} />
+        </div>
+
+        <div className={activeTab === "batches" ? "" : "hidden"}>
+          <BatchesPanel results={studentResults} quizzes={allQuizzes} />
+        </div>
+
+        {/* TAB: TEACHERS (teachers, their batches, class link of every batch class) */}
+        <div className={activeTab === "teachers" ? "" : "hidden"}>
+          <TeachersPanel />
         </div>
 
       </div>

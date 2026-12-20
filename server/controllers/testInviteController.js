@@ -2,6 +2,7 @@ import crypto from "crypto";
 import mongoose from "mongoose";
 import { getAuth } from "@clerk/express";
 import TestInvite from "../model/TestInvite.js";
+import User from "../model/User.js";
 import Result from "../model/Result.js";
 import { sendMail } from "../utils/mailer.js";
 
@@ -87,7 +88,7 @@ export const inviteMail = (inv) => ({
 });
 
 // Creates the row and sends the mail. A failed mail keeps the row (so the admin can see it and press "Send again").
-const createAndSend = async ({ name, email, classGroup, hours, sentBy, mailSubject = "", mailBody = "" }) => {
+export const createAndSend = async ({ name, email, classGroup, hours, sentBy, sentByName = "", sentByEmail = "", pilotId = null, mailSubject = "", mailBody = "" }) => {
   const sentAt = new Date();
   let inv = null;
   for (let i = 0; i < 3 && !inv; i++) {
@@ -101,6 +102,9 @@ const createAndSend = async ({ name, email, classGroup, hours, sentBy, mailSubje
         sentAt,
         expiresAt: hours ? new Date(sentAt.getTime() + hours * HOUR) : null, // hours 0 = open access, no expiry
         sentBy,
+        sentByName,
+        sentByEmail,
+        pilotId,
         mailSubject,
         mailBody,
       });
@@ -119,6 +123,18 @@ const createAndSend = async ({ name, email, classGroup, hours, sentBy, mailSubje
   }
   await inv.save();
   return inv;
+};
+
+// Name and e-mail of the admin who pressed the button (from the Users list, found by the Clerk id)
+export const adminWho = async (req) => {
+  const { userId } = getAuth(req);
+  let u = null;
+  try {
+    u = userId ? await User.findOne({ clerkId: userId }).select("fullName email").lean() : null;
+  } catch {
+    u = null;
+  }
+  return { userId: userId || "", name: clean(u?.fullName, 100), email: clean(u?.email, 150) };
 };
 
 const shape = (inv) => ({ id: inv._id, name: inv.name, email: inv.email, mailStatus: inv.mailStatus, mailError: inv.mailError, expiresAt: inv.expiresAt });
@@ -168,11 +184,11 @@ export const sendInvites = async (req, res) => {
     });
     if (problems.length) return res.status(400).json({ message: problems.slice(0, 5).join(". "), problems });
 
-    const { userId } = getAuth(req);
+    const who = await adminWho(req);
     const out = [];
     for (let i = 0; i < people.length; i += 5) {
       const batch = people.slice(i, i + 5);
-      const done = await Promise.all(batch.map((p) => createAndSend({ ...p, classGroup, hours, sentBy: userId || "", mailSubject, mailBody })));
+      const done = await Promise.all(batch.map((p) => createAndSend({ ...p, classGroup, hours, sentBy: who.userId, sentByName: who.name, sentByEmail: who.email, mailSubject, mailBody })));
       out.push(...done);
     }
 
@@ -200,8 +216,8 @@ export const resendInvite = async (req, res) => {
     const old = await TestInvite.findById(id);
     if (!old) return res.status(404).json({ message: "Not found" });
 
-    const { userId } = getAuth(req);
-    const inv = await createAndSend({ name: old.name, email: old.email, classGroup: old.classGroup, hours: Number.isFinite(old.hours) ? old.hours : 24, sentBy: userId || "", mailSubject: old.mailSubject, mailBody: old.mailBody });
+    const who = await adminWho(req);
+    const inv = await createAndSend({ name: old.name, email: old.email, classGroup: old.classGroup, hours: Number.isFinite(old.hours) ? old.hours : 24, sentBy: who.userId, sentByName: who.name, sentByEmail: who.email, pilotId: old.pilotId || null, mailSubject: old.mailSubject, mailBody: old.mailBody });
     if (!old.supersededAt) {
       old.supersededAt = new Date();
       await old.save();
@@ -287,6 +303,8 @@ export const listInvites = async (req, res) => {
         lateOpenedAt: r.lateOpenedAt,
         mailStatus: r.mailStatus,
         mailError: r.mailError,
+        sentByName: r.sentByName || "",
+        sentByEmail: r.sentByEmail || "",
         status,
         msLeft: status === "active" ? new Date(r.expiresAt).getTime() - now : 0,
         result: got ? { correct: got.correct, total: got.totalQuestions, accuracy: got.accuracy, timeTaken: got.timeTaken } : null,

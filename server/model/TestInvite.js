@@ -37,6 +37,11 @@ const testInviteSchema = new mongoose.Schema(
     disabledAt: { type: Date, default: null },
 
     sentBy: { type: String, default: "" }, // Clerk id of the admin
+    sentByName: { type: String, default: "" }, // name of the admin who pressed the button
+    sentByEmail: { type: String, default: "" }, // e-mail of that admin
+
+    // Set when the link was sent from "Pilot Responses" (the id of the registration row)
+    pilotId: { type: mongoose.Schema.Types.ObjectId, ref: "PilotResponse", default: null },
   },
   { timestamps: true }
 );

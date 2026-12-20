@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "../../services/api/api.js";
+import { TOPICS, TOPIC_SHORT, detectTopic } from "./topicDetect.js";
 
 /* =========================================================
    REPORT CARD (one student, one full page, "Classic" design)
@@ -12,7 +13,7 @@ import { useApi } from "../../services/api/api.js";
    ========================================================= */
 
 /* ---------- topics: the test papers are built in topic blocks ---------- */
-const TOPIC_COLORS = ["#e5672b", "#2e9e6b", "#3a7bd5", "#e0a21b", "#8e5bd1"];
+const TOPIC_COLORS = ["#e5672b", "#2e9e6b", "#3a7bd5", "#e0a21b", "#8e5bd1", "#d6457a", "#2aa7b8"];
 
 const PAPERS = {
   // 67 questions: Class 1-2 paper
@@ -45,6 +46,43 @@ const topicsFor = (total) => {
   const paper = PAPERS[total];
   if (!paper) return [{ n: "All questions", s: "All", from: 1, to: total, col: TOPIC_COLORS[0] }];
   return paper.map(([n, s, from, to], i) => ({ n, s, from, to, col: TOPIC_COLORS[i % TOPIC_COLORS.length] }));
+};
+
+/* Topics of THIS test, each with the list of its question positions (idx).
+   1) the topic saved with the question (CSV "Section"/"Topic" column, or the admin's choice)
+   2) else the question is read (see topicDetect.js)
+   3) else the old fixed blocks of the 67 / 87 / 85 question papers
+   The order of the questions in the test does not matter. */
+const buildTopics = (marks, quiz) => {
+  const total = marks.length;
+  const qs = Array.isArray(quiz?.questions) ? quiz.questions : [];
+  if (total > 0 && qs.length === total) {
+    const saved = qs.map((q) => String(q?.section || "").trim());
+    let names = null;
+    if (saved.every(Boolean) && new Set(saved).size >= 2) names = saved;
+    else {
+      const auto = qs.map((q, i) => saved[i] || detectTopic(q?.question));
+      if (auto.filter(Boolean).length >= total * 0.7 && new Set(auto.filter(Boolean)).size >= 2) names = auto;
+    }
+    if (names) {
+      const map = new Map();
+      names.forEach((n, i) => {
+        if (!n) return;
+        if (!map.has(n)) map.set(n, []);
+        map.get(n).push(i);
+      });
+      const rank = (n) => (TOPICS.indexOf(n) === -1 ? 99 : TOPICS.indexOf(n));
+      return Array.from(map.entries())
+        .sort((a, b) => rank(a[0]) - rank(b[0]))
+        .map(([n, idx], k) => ({ n, s: TOPIC_SHORT[n] || n, col: TOPIC_COLORS[k % TOPIC_COLORS.length], idx }));
+    }
+  }
+  return topicsFor(total).map((t) => ({
+    n: t.n,
+    s: t.s,
+    col: t.col,
+    idx: Array.from({ length: Math.max(0, t.to - t.from + 1) }, (_, i) => t.from - 1 + i).filter((i) => i < total),
+  }));
 };
 
 /* ---------- marking: same rules as the server ---------- */
@@ -140,7 +178,7 @@ const textMatches = (userValue, correctText) => {
 };
 
 /* "ok" | "no" | "skip" for every question, in order */
-const markQuestions = (result, quiz) => {
+export const markQuestions = (result, quiz) => {
   const questions = Array.isArray(quiz?.questions) ? quiz.questions : [];
   const answers = Array.isArray(result?.answers) ? result.answers : [];
   return questions.map((q, i) => {
@@ -156,8 +194,53 @@ const markQuestions = (result, quiz) => {
   });
 };
 
+/* ---------- batch / level (used for the e-mail and the group filter) ----------
+   Topic of each question: the "Section" (or "Topic") column of the uploaded CSV, so the
+   order of the questions does not matter. Tests without it use the topic blocks above. */
+const OPS_WORDS = /operation|addition|subtraction|multiplication|division|arithmetic/i;
+
+const topicTotals = (marks, quiz) =>
+  buildTopics(marks, quiz).map((t) => ({ n: t.n, c: t.idx.length, ok: t.idx.filter((i) => marks[i] === "ok").length }));
+
+const LEVELS = {
+  explorers: { group: "Explorers", course: "Foundational", batch: "Explorers", meaning: "{first} will start with core numeracy and operations, step by step." },
+  builders: { group: "Builders", course: "Foundational", batch: "Builders", meaning: "{first} will start with core numeracy and operations, building a strong base." },
+  climbers: { group: "Climbers", course: "Foundational", batch: "Climbers", meaning: "{first} will continue at a steady pace and strengthen core operations." },
+  tierA: { group: "Tier A", course: "Basic Speed Math", batch: "Tier A", meaning: "{first} is ready to start directly with speed methods for all operations." },
+  tierAplus: { group: "Tier A+", course: "Basic Speed Math", batch: "Tier A+", meaning: "{first} is ready to start directly with speed methods and will be challenged with advanced techniques." },
+};
+export const GROUP_ORDER = ["Explorers", "Builders", "Climbers", "Tier A", "Tier A+"];
+const BUILDERS_OPS_MIN = 60; // 30-50% students go to Builders only if Mathematical Operations is at least this %
+
+export const levelOf = (marks, quiz) => {
+  const total = marks.length;
+  if (!total) return null;
+  const ok = marks.filter((m) => m === "ok").length;
+  const pct = Math.round((ok / total) * 100);
+  const topics = topicTotals(marks, quiz);
+  let key;
+  if (pct <= 30) key = "explorers";
+  else if (pct <= 50) {
+    const ops = topics.filter((t) => OPS_WORDS.test(t.n));
+    const opsOk = ops.reduce((a, t) => a + t.ok, 0);
+    const opsC = ops.reduce((a, t) => a + t.c, 0);
+    // only checked when the test also has other topics (a test that is all operations has nothing extra to check)
+    const check = ops.length > 0 && ops.length < topics.length && opsC > 0;
+    key = !check || Math.round((opsOk / opsC) * 100) >= BUILDERS_OPS_MIN ? "builders" : "explorers";
+  } else if (pct <= 70) key = "climbers";
+  else if (pct <= 85) key = "tierA";
+  else key = "tierAplus";
+  const best = topics
+    .filter((t) => t.c >= 2 && t.ok > 0)
+    .map((t) => ({ ...t, p: t.ok / t.c }))
+    .sort((a, b) => b.p - a.p)
+    .slice(0, 2)
+    .map((t) => t.n.replace(/^[A-Za-z]\.\s+/, ""));
+  return { ...LEVELS[key], pct, ok, total, strengths: topics.filter((t) => t.c >= 2).length >= 4 && best.length ? best.join(", ") : "" };
+};
+
 /* ---------- small helpers ---------- */
-const latestPerStudent = (rows) => {
+export const latestPerStudent = (rows) => {
   const map = new Map();
   rows.forEach((r) => {
     // one report card per student per class: the same e-mail can have a 1-2 card and a 3-4 card
@@ -253,8 +336,8 @@ function JourneyChart({ marks, topics }) {
   return (
     <svg viewBox={`0 0 ${W} ${H}`} width="100%">
       {topics.map((t, i) => {
-        const x1 = L + ((W - L - R) * (t.from - 1)) / (total - 1);
-        const x2 = L + ((W - L - R) * (t.to - 1)) / (total - 1);
+        const x1 = L + ((W - L - R) * t.idx[0]) / (total - 1);
+        const x2 = L + ((W - L - R) * t.idx[t.idx.length - 1]) / (total - 1);
         return (
           <g key={t.n}>
             <rect x={x1} y={T} width={Math.max(x2 - x1, 2)} height={H - T - B} fill={t.col} opacity={i % 2 ? 0.08 : 0.15} />
@@ -287,15 +370,18 @@ function ReportPage({ result, quiz, marks, statusText, remarks, editable, onTogg
   const skipCount = marks.filter((m) => m === "skip").length;
   const pct = total > 0 ? Math.round((okCount / total) * 100) : 0;
 
-  const topics = topicsFor(total);
+  const topics = buildTopics(marks, quiz).filter((t) => t.idx.length > 0);
   const stats = topics.map((t) => {
-    const slice = marks.slice(t.from - 1, t.to);
-    const c = slice.length;
-    const ok = slice.filter((m) => m === "ok").length;
-    return { ...t, c, ok, pct: c ? Math.round((ok / c) * 100) : 0 };
+    const c = t.idx.length;
+    const ok = t.idx.filter((i) => marks[i] === "ok").length;
+    const run = t.idx[t.idx.length - 1] - t.idx[0] + 1 === c; // questions of this topic sit side by side
+    return { ...t, c, ok, run, pct: c ? Math.round((ok / c) * 100) : 0 };
   });
-  const sorted = [...stats].sort((a, b) => b.pct - a.pct);
-  const showSW = stats.length >= 4;
+  // topics with only one question are not used to name strengths / weak spots
+  const rankable = stats.filter((t) => t.c >= 2);
+  const sorted = [...rankable].sort((a, b) => b.pct - a.pct);
+  const showSW = rankable.length >= 4;
+  const chartTopics = stats.every((t) => t.run) ? stats : [];
   const strong = showSW ? sorted.slice(0, 2) : [];
   const weak = showSW ? sorted.slice(-2).reverse() : [];
 
@@ -426,7 +512,7 @@ function ReportPage({ result, quiz, marks, statusText, remarks, editable, onTogg
         <div className="sec">
           <h3>Test journey</h3>
           <div className="s">Running accuracy as the test went on. A line that stays high means the student stayed accurate even in harder questions.</div>
-          <JourneyChart marks={marks} topics={topics} />
+          <JourneyChart marks={marks} topics={chartTopics} />
         </div>
       )}
 
@@ -437,18 +523,20 @@ function ReportPage({ result, quiz, marks, statusText, remarks, editable, onTogg
           <div key={t.n} style={{ marginBottom: 12 }}>
             <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 5 }}>
               <span style={{ color: t.col }}>●</span> {t.n}{" "}
-              <span style={{ color: "#6b7089", fontWeight: 500 }}>(Q{t.from}–Q{t.to})</span>
+              <span style={{ color: "#6b7089", fontWeight: 500 }}>
+                {t.run ? `(Q${t.idx[0] + 1}–Q${t.idx[t.idx.length - 1] + 1})` : `(${t.c} questions)`}
+              </span>
             </div>
             <div className="qg">
-              {marks.slice(t.from - 1, t.to).map((m, i) => (
+              {t.idx.map((qi) => (
                 <div
-                  key={i}
-                  className={`qb ${m}`}
-                  onClick={editable ? () => onToggleMark(t.from - 1 + i) : undefined}
+                  key={qi}
+                  className={`qb ${marks[qi]}`}
+                  onClick={editable ? () => onToggleMark(qi) : undefined}
                   title={editable ? "Click to change: correct, wrong, not answered" : undefined}
                   style={editable ? { cursor: "pointer" } : undefined}
                 >
-                  {t.from + i}
+                  {qi + 1}
                 </div>
               ))}
             </div>
@@ -529,28 +617,29 @@ const makePdfBase64 = async (box) => {
 const EMAIL_OK = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
 
 /* The e-mail wording. The words in { } are filled in for each student:
-   {name} {first} {score} {total} {percent} {class}
+   {name} {first} {FIRST} {score} {total} {percent} {class}
+   {course} {batch} {meaning} {strengths}   (from the level rules, see levelOf above)
    The admin can change this from the "Email to student" panel, so there is
    normally no need to edit it here. This is only the built-in wording. */
-const DEFAULT_MAIL_SUBJECT = "Speed Math Level Test Report - {name}";
+const DEFAULT_MAIL_SUBJECT = "{name}'s Speed Math Level Test Result";
 const DEFAULT_MAIL_BODY = [
-  "Dear {first},",
+  "Hi,",
   "",
-  "Thank you for taking the Bhanzu Speed Math Level Test. Your report card is attached to this e-mail as a PDF.",
+  "Thank you for taking the Bhanzu Speed Math Level Test. {first} gave a great effort, scoring {score} out of {total} ({percent}%).",
   "",
-  "Score: {score} out of {total} ({percent}%)",
-  "Class group: {class}",
+  "{FIRST}'S STARTING POINT",
+  "{course} · {batch} batch",
+  "{meaning}",
   "",
-  "The report card shows how you did in each topic, your strengths, and the areas where a little practice will help the most.",
+  "What {first} did well: {strengths}",
   "",
-  "If you have any questions, just reply to this e-mail.",
+  "{first} has been placed in the {batch} batch. Our team will share the class schedule soon. The full report card is attached.",
   "",
-  "Warm regards,",
-  "Bhanzu Speed Math Team",
+  "Team Bhanzu",
 ].join("\n");
 
 const fillTemplate = (text, vars) =>
-  String(text || "").replace(/\{(name|first|score|total|percent|class)\}/g, (m, k) =>
+  String(text || "").replace(/\{(name|first|FIRST|score|total|percent|class|course|batch|meaning|strengths|group)\}/g, (m, k) =>
     vars[k] !== undefined ? String(vars[k]) : m
   );
 
@@ -577,6 +666,7 @@ export default function ReportCard({ results = [], quizzes = [] }) {
   const { request } = useApi();
   const students = useMemo(() => latestPerStudent(Array.isArray(results) ? results : []), [results]);
   const [search, setSearch] = useState("");
+  const [groupFilter, setGroupFilter] = useState("");
   const [pickedId, setPickedId] = useState("");
   const pageRef = useRef(null);
 
@@ -620,13 +710,25 @@ export default function ReportCard({ results = [], quizzes = [] }) {
     document.head.appendChild(l);
   }, []);
 
+  // group of every student (from the saved result and the answer key)
+  const levels = useMemo(() => {
+    const map = {};
+    students.forEach((r) => {
+      const g = String(r.grade || "").trim().toLowerCase();
+      const qz = (Array.isArray(quizzes) ? quizzes : []).find((q) => String(q.grade || "").trim().toLowerCase() === g);
+      const has = !!qz && Array.isArray(qz.questions) && qz.questions.some((q) => q.answerKey || q.answerText);
+      map[String(r._id)] = has ? levelOf(markQuestions(r, qz), qz) : null;
+    });
+    return map;
+  }, [students, quizzes]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return students;
-    return students.filter((r) =>
-      `${r.studentName || ""} ${r.email || ""} ${r.phone || ""}`.toLowerCase().includes(q)
-    );
-  }, [students, search]);
+    return students.filter((r) => {
+      if (groupFilter && levels[String(r._id)]?.group !== groupFilter) return false;
+      return !q || `${r.studentName || ""} ${r.email || ""} ${r.phone || ""}`.toLowerCase().includes(q);
+    });
+  }, [students, search, groupFilter, levels]);
 
   const chosen =
     students.find((r) => String(r._id) === pickedId) ||
@@ -725,9 +827,16 @@ export default function ReportCard({ results = [], quizzes = [] }) {
     const total = marks.length;
     const pct = total > 0 ? Math.round((okCount / total) * 100) : 0;
     const first = String(view.studentName || "").trim().split(/\s+/)[0] || "Student";
+    const lv = levelOf(marks, quiz);
     const vars = {
       name: String(view.studentName || first).trim(),
       first,
+      FIRST: first.toUpperCase(),
+      course: lv ? lv.course : "",
+      batch: lv ? lv.batch : "",
+      group: lv ? lv.group : "",
+      meaning: lv ? lv.meaning.replace("{first}", first) : "",
+      strengths: lv && lv.strengths ? lv.strengths : "a strong effort across the whole test",
       score: okCount,
       total,
       percent: pct,
@@ -823,6 +932,19 @@ export default function ReportCard({ results = [], quizzes = [] }) {
               className="w-full rounded-xl border-2 border-gray-200 px-3 py-2 text-sm outline-none focus:border-[#e5672b]"
             />
           </div>
+          <div className="min-w-[150px]">
+            <label className="mb-1 block text-xs font-bold uppercase tracking-wide text-gray-500">Group</label>
+            <select
+              value={groupFilter}
+              onChange={(e) => setGroupFilter(e.target.value)}
+              className="w-full rounded-xl border-2 border-gray-200 bg-white px-3 py-2 text-sm outline-none focus:border-[#e5672b]"
+            >
+              <option value="">All groups</option>
+              {GROUP_ORDER.map((g) => (
+                <option key={g} value={g}>{g}</option>
+              ))}
+            </select>
+          </div>
           <div className="min-w-[260px] flex-[2]">
             <label className="mb-1 block text-xs font-bold uppercase tracking-wide text-gray-500">
               Student ({filtered.length})
@@ -835,7 +957,7 @@ export default function ReportCard({ results = [], quizzes = [] }) {
               {filtered.length === 0 && <option value="">No student found</option>}
               {filtered.map((r) => (
                 <option key={String(r._id)} value={String(r._id)}>
-                  {r.studentName} · {r.grade} · {Number(r.accuracy) || 0}%
+                  {r.studentName} · {r.grade} · {levels[String(r._id)] ? `${levels[String(r._id)].pct}% · ${levels[String(r._id)].group}` : `${Number(r.accuracy) || 0}%`}
                 </option>
               ))}
             </select>

@@ -39,7 +39,7 @@ import DetailsScreen from "../DetailsScreen/DetailsScreen";
 import InstructionsScreen from "../InstructionsScreen/InstructionsScreen";
 import WelcomeHero from "../WelcomeHero/WelcomeHero";
 import PostLoginLoader from "../WelcomeHero/PostLoginLoader";
-import SelfieCheck from "./SelfieCheck";
+import SelfieCheck from "./SelfieCheck.jsx";
 import { dedupeBoxes,
   createTracker,
   updateTracker,

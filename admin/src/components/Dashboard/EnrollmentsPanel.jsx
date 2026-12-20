@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Plus, RefreshCw, Search } from "lucide-react";
+import { RefreshCw, Search, Send } from "lucide-react";
 import { useApi } from "../../services/api/api.js";
 
 /* =========================================================
@@ -27,11 +27,20 @@ const fmtDate = (d) => {
     : x.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 };
 
-const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN")}`;
-
 const PAGE = 50;
-const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-const EMPTY = { name: "", parentEmail: "", parentName: "", parentMobile: "", classGroup: "3-4", plan: "starter" };
+const MAIL_KEY = "enrollmentMail";
+
+// Same replacement the server does, only for the preview
+const fillMail = (text, r, plans) =>
+  String(text || "").replace(/\{(\w+)\}/g, (m, k) => {
+    const v = {
+      name: r?.name || "",
+      enrollment_no: r?.enrollmentNo || "",
+      plan: plans?.[r?.plan]?.label || r?.plan || "",
+      grade: r?.grade ? (r.grade === "7+" ? "7 and above" : r.grade) : String(r?.classGroup || "").replace("-", "–"),
+    };
+    return k in v ? v[k] : m;
+  });
 
 const EnrollmentsPanel = () => {
   const { request } = useApi();
@@ -42,13 +51,16 @@ const EnrollmentsPanel = () => {
   const [search, setSearch] = useState("");
   const [planFilter, setPlanFilter] = useState("all");
   const [visible, setVisible] = useState(PAGE);
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState(EMPTY);
-  const [saving, setSaving] = useState(false);
-  const [formMsg, setFormMsg] = useState("");
-  const [editId, setEditId] = useState(null);
-  const [editVal, setEditVal] = useState("");
-  const [rowMsg, setRowMsg] = useState("");
+
+  // e-mailing the enrollment number
+  const [sel, setSel] = useState([]);
+  const [mailOpen, setMailOpen] = useState(false);
+  const [tpl, setTpl] = useState(null);
+  const [subj, setSubj] = useState("");
+  const [body, setBody] = useState("");
+  const [again, setAgain] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [mailMsg, setMailMsg] = useState(null);
 
   const load = async () => {
     try {
@@ -62,36 +74,47 @@ const EnrollmentsPanel = () => {
     }
   };
 
-  const addStudent = async (e) => {
-    e.preventDefault();
-    const n = form.name.trim();
-    const pe = form.parentEmail.trim().toLowerCase();
-    if (n.length < 2) return setFormMsg("Please enter the student's name");
-    if (!EMAIL_RE.test(pe)) return setFormMsg("Parent email is required");
+  const openMail = async () => {
+    setMailMsg(null);
+    setMailOpen(true);
     try {
-      setSaving(true);
-      setFormMsg("");
-      await request("/admin/enrollments", "POST", { ...form, name: n, parentEmail: pe });
-      setForm(EMPTY);
-      setShowForm(false);
-      await load();
-    } catch (err) {
-      setFormMsg(err?.message || "Could not save the student");
-    } finally {
-      setSaving(false);
+      const t = tpl || (await request("/enrollment-mail/admin/template"));
+      setTpl(t);
+      let saved = null;
+      try {
+        saved = JSON.parse(localStorage.getItem(MAIL_KEY));
+      } catch {
+        /* ignore */
+      }
+      setSubj(saved?.subject || t.subject);
+      setBody(saved?.body || t.body);
+    } catch (e) {
+      setMailMsg({ ok: false, t: e?.message || "Could not load the mail" });
     }
   };
 
-  const saveParent = async (id) => {
-    const pe = editVal.trim().toLowerCase();
-    if (!EMAIL_RE.test(pe)) return setRowMsg("Please enter a valid parent email");
+  const sendMails = async () => {
+    setSending(true);
+    setMailMsg(null);
     try {
-      setRowMsg("");
-      await request(`/admin/live/enrollments/${id}/parent-email`, "PUT", { parentEmail: pe });
-      setEditId(null);
+      const r = await request("/enrollment-mail/admin/send", "POST", { ids: sel, subject: subj, body, again });
+      try {
+        if (tpl && subj === tpl.subject && body === tpl.body) localStorage.removeItem(MAIL_KEY);
+        else localStorage.setItem(MAIL_KEY, JSON.stringify({ subject: subj, body }));
+      } catch {
+        /* ignore */
+      }
+      const parts = [`Sent to ${r.sent} parent${r.sent === 1 ? "" : "s"}.`];
+      if (r.skipped) parts.push(`${r.skipped} already had this mail (tick "send again" to send once more).`);
+      if (r.failed) parts.push(`${r.failed} could not be sent${r.firstError ? `: ${r.firstError}` : "."}`);
+      if (r.local) parts.push("(Test mode: the mail was only printed in the server window.)");
+      setMailMsg({ ok: !r.failed, t: parts.join(" ") });
+      setSel([]);
       await load();
-    } catch (err) {
-      setRowMsg(err?.message || "Could not save the parent email");
+    } catch (e) {
+      setMailMsg({ ok: false, t: e?.message || "Could not send the mail" });
+    } finally {
+      setSending(false);
     }
   };
 
@@ -101,8 +124,8 @@ const EnrollmentsPanel = () => {
   }, []);
 
   const plans = data?.plans || {
-    starter: { label: "Starter", pricePerMonth: 2200 },
-    accelerator: { label: "Accelerator", pricePerMonth: 3000 },
+    starter: { label: "Starter", pricePerMonth: 0 },
+    accelerator: { label: "Accelerator", pricePerMonth: 0 },
   };
   const planKeys = Object.keys(plans);
   const totals = data?.totals;
@@ -114,11 +137,18 @@ const EnrollmentsPanel = () => {
     return (data?.enrollments || []).filter((r) => {
       if (planFilter !== "all" && r.plan !== planFilter) return false;
       if (!q) return true;
-      return [r.name, r.email, r.parentEmail, r.enrollmentNo, r.parentMobile, r.parentName].some((v) => String(v || "").toLowerCase().includes(q));
+      return [r.name, r.email].some((v) => String(v || "").toLowerCase().includes(q));
     });
   }, [data, search, planFilter]);
 
   useEffect(() => setVisible(PAGE), [search, planFilter]);
+
+  const shown = filtered.slice(0, visible);
+  const allShownTicked = shown.length > 0 && shown.every((r) => sel.includes(r.id));
+  const toggleOne = (id) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  const toggleAll = () =>
+    setSel((s) => (allShownTicked ? s.filter((id) => !shown.some((r) => r.id === id)) : [...new Set([...s, ...shown.map((r) => r.id)])]));
+  const firstSel = (data?.enrollments || []).find((r) => r.id === sel[0]);
 
   const pct = (n) => (total ? Math.round((n / total) * 100) : 0);
 
@@ -152,8 +182,7 @@ const EnrollmentsPanel = () => {
                   <div key={k} className="flex items-center gap-2">
                     <span className="inline-block h-3 w-3 rounded-sm" style={{ background: PLAN_BAR[k] || "#1B2540" }} />
                     <span>
-                      <b>{plans[k].label}</b> · {totals.byPlan[k] || 0} students ({pct(totals.byPlan[k] || 0)}%) ·{" "}
-                      {money(plans[k].pricePerMonth)}/month
+                      <b>{plans[k].label}</b> · {totals.byPlan[k] || 0} students ({pct(totals.byPlan[k] || 0)}%)
                     </span>
                   </div>
                 ))}
@@ -192,7 +221,7 @@ const EnrollmentsPanel = () => {
                   <input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search name, email or enrollment no."
+                    placeholder="Search name or email"
                     aria-label="Search name or email"
                     className="w-64 rounded-lg border border-gray-300 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-indigo-500"
                   />
@@ -206,47 +235,10 @@ const EnrollmentsPanel = () => {
                   <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
                   Refresh
                 </button>
-                <button
-                  type="button"
-                  onClick={() => { setShowForm((v) => !v); setFormMsg(""); }}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#1B2540] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-90"
-                >
-                  <Plus size={16} />
-                  Add student
-                </button>
               </div>
             </div>
 
-            {showForm ? (
-              <form onSubmit={addStudent} className="grid grid-cols-1 gap-3 border-b border-gray-100 bg-gray-50 p-5 md:grid-cols-2">
-                <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Student name" aria-label="Student name" className="rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-500" />
-                <input value={form.parentName} onChange={(e) => setForm({ ...form, parentName: e.target.value })} placeholder="Parent name" aria-label="Parent name" className="rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-500" />
-                <input value={form.parentEmail} onChange={(e) => setForm({ ...form, parentEmail: e.target.value })} placeholder="Parent email (required)" aria-label="Parent email" className="rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-500" />
-                <input value={form.parentMobile} onChange={(e) => setForm({ ...form, parentMobile: e.target.value })} placeholder="Parent mobile" aria-label="Parent mobile" className="rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-500" />
-                <div className="flex gap-2">
-                  <select value={form.classGroup} onChange={(e) => setForm({ ...form, classGroup: e.target.value })} aria-label="Class" className="flex-1 rounded-lg border border-gray-300 px-3 py-2.5 text-sm">
-                    {CLASSES.map((c) => <option key={c} value={c}>Class {c}</option>)}
-                  </select>
-                  <select value={form.plan} onChange={(e) => setForm({ ...form, plan: e.target.value })} aria-label="Plan" className="flex-1 rounded-lg border border-gray-300 px-3 py-2.5 text-sm">
-                    {planKeys.map((k) => <option key={k} value={k}>{plans[k].label}</option>)}
-                  </select>
-                </div>
-                <div className="flex items-center gap-3 md:col-span-2">
-                  <button type="submit" disabled={saving} className="rounded-lg bg-[#1B2540] px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">
-                    {saving ? "Saving…" : "Save student"}
-                  </button>
-                  {formMsg ? <span className="text-sm text-red-600">{formMsg}</span> : null}
-                </div>
-              </form>
-            ) : null}
-
             <div className="p-5">
-              {totals.missingParentEmail > 0 ? (
-                <p className="mb-3 rounded-lg bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
-                  {totals.missingParentEmail} {totals.missingParentEmail === 1 ? "student has" : "students have"} no parent email yet. Click "Add" in the Parent email column. Reports cannot be sent without it.
-                </p>
-              ) : null}
-              {rowMsg ? <p className="mb-3 text-sm text-red-600">{rowMsg}</p> : null}
               <div className="mb-4 flex flex-wrap gap-2">
                 {[{ id: "all", label: "All", n: total }, ...planKeys.map((k) => ({ id: k, label: plans[k].label, n: totals.byPlan[k] || 0 }))].map((f) => (
                   <button
@@ -264,6 +256,19 @@ const EnrollmentsPanel = () => {
                 ))}
               </div>
 
+              <div className="mb-4 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={!sel.length}
+                  onClick={openMail}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#E5622A] px-4 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Send size={16} />
+                  Send enrollment mail to selected ({sel.length})
+                </button>
+                <span className="text-xs text-gray-500">Tick the students, then send them their enrollment number by e-mail.</span>
+              </div>
+
               {filtered.length === 0 ? (
                 <p className="text-sm text-gray-500">
                   {data.enrollments.length === 0 ? "Nobody has enrolled yet." : "No one matches."}
@@ -273,55 +278,44 @@ const EnrollmentsPanel = () => {
                   <table className="min-w-full text-sm">
                     <thead className="bg-gray-50 text-left text-sm font-bold text-gray-600">
                       <tr>
-                        <th className="px-4 py-3">Enrollment no.</th>
+                        <th className="px-4 py-3">
+                          <input type="checkbox" aria-label="Select all" checked={allShownTicked} onChange={toggleAll} />
+                        </th>
                         <th className="px-4 py-3">Student</th>
-                        <th className="px-4 py-3">Parent email</th>
-                        <th className="px-4 py-3">Parent mobile</th>
+                        <th className="px-4 py-3">Enrollment no.</th>
                         <th className="px-4 py-3">Class</th>
                         <th className="px-4 py-3">Plan</th>
                         <th className="px-4 py-3">Enrolled on</th>
+                        <th className="px-4 py-3">Enrollment mail</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
-                      {filtered.slice(0, visible).map((r) => (
+                      {shown.map((r) => (
                         <tr key={r.id}>
-                          <td className="whitespace-nowrap px-4 py-4 font-mono text-xs font-bold text-[#1B2540]">{r.enrollmentNo || "—"}</td>
+                          <td className="px-4 py-4">
+                            <input type="checkbox" aria-label={`Select ${r.name}`} checked={sel.includes(r.id)} onChange={() => toggleOne(r.id)} />
+                          </td>
                           <td className="px-4 py-4">
                             <div className="font-bold text-[#1B2540]">{r.name}</div>
-                            {r.email && !r.email.endsWith("@students.bhanzu.internal") ? <div className="text-xs text-gray-500">{r.email}</div> : null}
+                            <div className="text-xs text-gray-500">{r.parentEmail || "no parent e-mail"}</div>
                           </td>
-                          <td className="px-4 py-4 text-xs">
-                            {editId === r.id ? (
-                              <div className="flex gap-1">
-                                <input value={editVal} onChange={(e) => setEditVal(e.target.value)} aria-label="Parent email" className="w-48 rounded border border-gray-300 px-2 py-1 text-xs outline-none focus:border-indigo-500" />
-                                <button type="button" onClick={() => saveParent(r.id)} className="rounded bg-[#1B2540] px-2 py-1 font-bold text-white">Save</button>
-                                <button type="button" onClick={() => setEditId(null)} className="px-1 text-gray-500">Cancel</button>
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-2">
-                                <span className={r.parentEmail ? "text-gray-800" : "font-bold text-amber-700"}>{r.parentEmail || "Missing"}</span>
-                                <button type="button" onClick={() => { setEditId(r.id); setEditVal(r.parentEmail || ""); setRowMsg(""); }} className="font-semibold text-indigo-600 hover:underline">
-                                  {r.parentEmail ? "Edit" : "Add"}
-                                </button>
-                              </div>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-4 text-xs text-gray-800">
-                            {r.parentMobile || "—"}
-                            {r.parentName ? <div className="text-gray-500">{r.parentName}</div> : null}
-                          </td>
-                          <td className="px-4 py-4 text-gray-800">{r.grade ? `Grade ${r.grade}` : r.classGroup}</td>
+                          <td className="whitespace-nowrap px-4 py-4 font-mono text-xs text-gray-800">{r.enrollmentNo || "-"}</td>
+                          <td className="px-4 py-4 text-gray-800">{r.classGroup}</td>
                           <td className="px-4 py-4">
                             <span
                               className={`rounded-full px-3 py-1 text-xs font-bold ${PLAN_STYLE[r.plan] || "bg-gray-100 text-gray-700"}`}
                             >
                               {plans[r.plan]?.label || r.plan}
                             </span>
-                            <span className="ml-2 text-xs text-gray-500">
-                              {plans[r.plan] ? `${money(plans[r.plan].pricePerMonth)}/mo` : ""}
-                            </span>
                           </td>
                           <td className="whitespace-nowrap px-4 py-4 text-gray-800">{fmtDate(r.enrolledAt)}</td>
+                          <td className="whitespace-nowrap px-4 py-4 text-xs">
+                            {r.welcomeSentAt ? (
+                              <span className="font-bold text-green-700">✓ Sent {fmtDate(r.welcomeSentAt)}</span>
+                            ) : (
+                              <span className="text-gray-500">Not sent</span>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -341,6 +335,81 @@ const EnrollmentsPanel = () => {
             </div>
           </div>
         </>
+      ) : null}
+
+      {mailOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-bold text-[#1B2540]">
+              Send enrollment mail to {sel.length} parent{sel.length === 1 ? "" : "s"}
+            </h3>
+            <p className="mt-1 text-xs text-gray-500">
+              Sent from speedmathteam@gmail.com. These words are filled in for each child: <b>{"{name}"}</b> <b>{"{enrollment_no}"}</b>{" "}
+              <b>{"{plan}"}</b> <b>{"{grade}"}</b>
+            </p>
+
+            <label className="mt-4 block text-sm font-bold text-gray-700">Subject</label>
+            <input
+              value={subj}
+              onChange={(e) => setSubj(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-500"
+            />
+            <label className="mt-3 block text-sm font-bold text-gray-700">Mail</label>
+            <textarea
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              rows={11}
+              className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-500"
+            />
+            {tpl ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSubj(tpl.subject);
+                  setBody(tpl.body);
+                }}
+                className="mt-1 text-xs font-semibold text-indigo-600 hover:underline"
+              >
+                Reset to the original wording
+              </button>
+            ) : null}
+
+            {firstSel ? (
+              <div className="mt-4 rounded-xl bg-gray-50 p-4 text-sm text-gray-800">
+                <p className="mb-1 text-xs font-bold uppercase tracking-wide text-gray-500">Preview for {firstSel.name}</p>
+                <p className="font-bold">{fillMail(subj, firstSel, plans)}</p>
+                <p className="mt-2 whitespace-pre-wrap">{fillMail(body, firstSel, plans)}</p>
+              </div>
+            ) : null}
+
+            <label className="mt-4 flex items-center gap-2 text-sm text-gray-700">
+              <input type="checkbox" checked={again} onChange={(e) => setAgain(e.target.checked)} />
+              Send again to students who already got this mail
+            </label>
+
+            {mailMsg ? (
+              <p className={`mt-3 rounded-lg px-4 py-3 text-sm ${mailMsg.ok ? "bg-green-50 text-green-800" : "bg-red-50 text-red-700"}`}>{mailMsg.t}</p>
+            ) : null}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setMailOpen(false)}
+                className="rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-semibold text-gray-700 hover:bg-gray-50"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={sendMails}
+                disabled={sending || !sel.length || !subj.trim() || !body.trim()}
+                className="rounded-lg bg-[#E5622A] px-5 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-40"
+              >
+                {sending ? "Sending…" : `Send to ${sel.length}`}
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   );

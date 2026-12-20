@@ -10,6 +10,9 @@ const gameLeadSchema = new mongoose.Schema(
     mobile: { type: String, trim: true, default: "" },
     // Only for enrolled students (signed in to the Student Dashboard). Visitors have none.
     enrollmentNo: { type: String, trim: true, index: { unique: true, sparse: true } },
+    // Class of a visitor (1 to 7), chosen on the sign-in form. Used for the class-wise leaderboard.
+    // Enrolled students do not use this: their class comes from the Enrollment.
+    grade: { type: String, trim: true, default: "" },
     lastSeenAt: { type: Date, default: Date.now },
   },
   { timestamps: true }

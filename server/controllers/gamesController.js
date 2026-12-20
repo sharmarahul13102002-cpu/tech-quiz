@@ -104,6 +104,79 @@ export const registerEnrolled = async (req, res) => {
 
 
 // ==========================================
+// POST /api/games/register-enrolled-form   (no login needed)
+// body: { name, email, enrollmentNo }
+// An enrolled child signs in on the games page with the enrollment number and the
+// PARENT'S e-mail. Both must belong to the same enrollment, otherwise nobody gets in.
+// The name shown on the board is the name on the enrollment (a child cannot type a fake one).
+// Too many wrong tries from one place are paused for a while (stops guessing).
+// ==========================================
+const FAILS = new Map(); // ip -> { n, since }
+const WINDOW_MS = 10 * 60 * 1000;
+const MAX_FAILS = 8;
+const tooManyFails = (ip) => {
+  const f = FAILS.get(ip);
+  if (!f) return false;
+  if (Date.now() - f.since > WINDOW_MS) { FAILS.delete(ip); return false; }
+  return f.n >= MAX_FAILS;
+};
+const noteFail = (ip) => {
+  const f = FAILS.get(ip);
+  if (!f || Date.now() - f.since > WINDOW_MS) FAILS.set(ip, { n: 1, since: Date.now() });
+  else f.n += 1;
+};
+
+export const registerEnrolledForm = async (req, res) => {
+  try {
+    const ip = String(req.ip || req.headers["x-forwarded-for"] || "");
+    if (tooManyFails(ip)) {
+      return res.status(429).json({ message: "Too many tries. Please wait a few minutes and try again." });
+    }
+    const name = clean(req.body?.name);
+    const email = clean(req.body?.email, 150).toLowerCase();
+    const raw = clean(req.body?.enrollmentNo, 60);
+
+    if (name.length < 2) return res.status(400).json({ message: "Please enter the child's name" });
+    if (!EMAIL_RE.test(email)) return res.status(400).json({ message: "Please enter a valid email" });
+    if (raw.length < 4) return res.status(400).json({ message: "Please fill the enrollment number" });
+
+    const enr = await Enrollment.findOne({
+      enrollmentNo: { $in: [raw, raw.toUpperCase()] },
+      paymentStatus: { $ne: "pending" },
+    }).lean();
+    const mails = enr ? [enr.parentEmail, enr.email].map((e) => String(e || "").toLowerCase()) : [];
+    if (!enr || !mails.includes(email)) {
+      noteFail(ip);
+      return res.status(403).json({ message: "We could not match this enrollment number with this parent email. Please check both and try again." });
+    }
+
+    const enrollmentNo = enr.enrollmentNo;
+    const update = { $set: { name: enr.name, email, lastSeenAt: new Date() } };
+    let lead;
+    try {
+      lead = await GameLead.findOneAndUpdate({ enrollmentNo }, update, { new: true, upsert: true, setDefaultsOnInsert: true });
+    } catch (e) {
+      if (e?.code !== 11000) throw e; // two tabs created it at the same moment
+      lead = await GameLead.findOneAndUpdate({ enrollmentNo }, update, { new: true });
+    }
+
+    res.json({
+      leadId: lead._id,
+      name: lead.name,
+      email: lead.email,
+      enrollmentNo,
+      enrolled: true,
+      plays: await playsFor(lead._id),
+      freePlays: FREE_PLAYS,
+    });
+  } catch (err) {
+    console.error("games register-enrolled-form error:", err);
+    res.status(500).json({ message: "Something went wrong. Please try again." });
+  }
+};
+
+
+// ==========================================
 // GET /api/games/status/:leadId
 // ==========================================
 export const getStatus = async (req, res) => {

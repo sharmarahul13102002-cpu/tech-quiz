@@ -5,8 +5,8 @@ import { normName } from "../utils/levelResult.js";
 // Plans shown on the website "Choose a plan" screen.
 // To change a price, change it here.
 export const PLANS = {
-  starter: { label: "Starter", pricePerMonth: 2200 },
-  accelerator: { label: "Accelerator", pricePerMonth: 3000 },
+  starter: { label: "Starter", pricePerMonth: 0 },
+  accelerator: { label: "Accelerator", pricePerMonth: 0 },
 };
 
 export const CLASS_GROUPS = ["1-2", "3-4", "5-7"];
@@ -49,6 +49,7 @@ export const listEnrollments = async (req, res) => {
         grade: r.grade || "",
         paymentStatus: r.paymentStatus || "paid",
         paymentMode: r.paymentMode || "",
+        welcomeSentAt: r.welcomeSentAt || null,
         source: r.source || "",
         classGroup: r.classGroup,
         plan: r.plan,
@@ -188,7 +189,9 @@ export const publicEnroll = async (req, res) => {
 
     // Only a successful payment makes someone "enrolled". Nothing is saved before that.
     // TEMPORARY: until the real payment is connected, only the demo e-mails count as paid.
-    if (!isDemoPaid(parentEmail)) {
+    // A plan that costs ₹0 needs no payment: the student is enrolled straight away (recorded as "pilot").
+    const noPayment = Number(PLANS[plan].pricePerMonth) === 0;
+    if (!noPayment && !isDemoPaid(parentEmail)) {
       return res.status(402).json({ message: "Payment is not connected yet, so enrollment cannot be completed right now. Please try again soon." });
     }
 
@@ -199,11 +202,12 @@ export const publicEnroll = async (req, res) => {
       name, parentName, parentEmail, parentMobile, grade, classGroup, plan,
       source: "website",
       paymentStatus: "paid",
-      paymentMode: "demo",
+      paymentMode: noPayment ? "pilot" : "demo",
       paidAt: new Date(),
       enrolledAt: new Date(),
     });
-    await markPaid(row, { mode: "demo" });
+    // The enrollment number is e-mailed by the team from the admin panel (Enrollments tab), so no mail is sent here.
+    await markPaid(row, { mode: noPayment ? "pilot" : "demo", sendMails: false });
     return res.status(201).json({ ok: true, paid: true, enrollmentNo });
   } catch (err) {
     console.error("public enroll error:", err);

@@ -18,6 +18,10 @@ import gamesRoutes from "./routes/games.js";
 import studentRoutes from "./routes/student.js";
 import liveAdminRoutes from "./routes/liveAdmin.js";
 import testInviteRoutes from "./routes/testInvites.js";
+import pilotRoutes from "./routes/pilot.js";
+import enrollmentMailRoutes from "./routes/enrollmentMail.js";
+import teacherRoutes from "./routes/teacherRoutes.js";
+import teacherAdminRoutes from "./routes/teacherAdminRoutes.js";
 
 const app = express();
 const PORT = process.env.PORT || 8080;
@@ -37,8 +41,8 @@ app.use(cors({ origin: corsOrigins }));
 // Webhook must get the raw message, so this line MUST stay above express.json()
 app.use("/api/users/webhook/clerk", express.raw({ type: "application/json" }));
 
-// 12mb, because an e-mailed report card PDF travels inside the request
-app.use(express.json({ limit: "12mb" }));
+// 16mb, because an e-mailed report card PDF and a teacher's lesson file (up to 10 MB) travel inside the request
+app.use(express.json({ limit: "16mb" }));
 
 app.use(clerkMiddleware());
 
@@ -71,6 +75,7 @@ connectDB();
 app.use("/api/users", userRoutes);
 
 app.use("/api/admin/live", liveAdminRoutes);
+app.use("/api/admin/teachers", teacherAdminRoutes);
 app.use("/api/admin", adminRoutes);
 
 app.use("/api/result", resultRoutes);
@@ -83,7 +88,12 @@ app.use("/api/games", gamesRoutes);
 
 app.use("/api/student", studentRoutes);
 
+app.use("/api/teacher", teacherRoutes);
+
 app.use("/api/test-invites", testInviteRoutes);
+
+app.use("/api/pilot", pilotRoutes);
+app.use("/api/enrollment-mail", enrollmentMailRoutes);
 
 
 // ==========================================

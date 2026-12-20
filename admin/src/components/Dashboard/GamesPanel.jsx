@@ -55,6 +55,206 @@ const TabButton = ({ active, onClick, children }) => (
   </button>
 );
 
+/* =========================================================
+   WEEKLY LEADERBOARD (admin view)
+   Shows the board the students see, and every score behind it.
+   "Remove" hides an entry (or all entries of one person this week).
+   "Restore" brings it back. Nothing is ever deleted.
+   ========================================================= */
+const LB_GROUPS = ["1-2", "3-4", "5-7"];
+const SELECT_CLASS = "rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 outline-none focus:border-indigo-500";
+
+const LeaderboardAdmin = ({ request }) => {
+  const [week, setWeek] = useState("current");
+  const [weeks, setWeeks] = useState([]); // every week that has scores - old weeks are kept for ever
+  const board = "enrolled"; // the leaderboard is only for enrolled students
+  const [group, setGroup] = useState("1-2");
+  const [scores, setScores] = useState(null);
+  const [standing, setStanding] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+
+  const load = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      const q = `week=${week}&board=${board}&group=${group}`;
+      const [a, b] = await Promise.all([request(`/games/admin/scores?${q}`), request(`/games/admin/leaderboard?${q}&limit=10`)]);
+      setScores(a);
+      setStanding(b);
+    } catch (e) {
+      setError(e?.message || "Could not load the leaderboard");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    request("/games/admin/weeks")
+      .then((r) => setWeeks(Array.isArray(r?.weeks) ? r.weeks : []))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [week, group]);
+
+  const act = async (key, url, body) => {
+    try {
+      setBusy(key);
+      setError("");
+      await request(url, "POST", body);
+      await load();
+    } catch (e) {
+      setError(e?.message || "Something went wrong");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const rows = scores?.rows || [];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-3">
+        <select value={week} onChange={(e) => setWeek(e.target.value)} className={SELECT_CLASS}>
+          {weeks.length === 0 ? (
+            <option value="current">This week</option>
+          ) : (
+            weeks.map((w) => (
+              <option key={w.key} value={w.current ? "current" : w.key}>
+                {w.label}
+              </option>
+            ))
+          )}
+        </select>
+        <span className="rounded-lg bg-orange-50 px-3 py-2 text-sm font-semibold text-orange-700">Enrolled students board</span>
+        <select value={group} onChange={(e) => setGroup(e.target.value)} className={SELECT_CLASS}>
+          {LB_GROUPS.map((g) => (
+            <option key={g} value={g}>
+              Class {g}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={load}
+          disabled={loading}
+          className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+        >
+          <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
+          Refresh
+        </button>
+        {scores?.weekKey ? <span className="text-sm text-gray-500">Week {scores.weekKey} (Monday to Sunday)</span> : null}
+      </div>
+
+      {error ? <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</p> : null}
+
+      <div>
+        <h3 className="mb-2 text-sm font-semibold text-gray-700">What students see (top 10)</h3>
+        {!standing || standing.top.length === 0 ? (
+          <p className="text-sm text-gray-500">No scores on this board yet.</p>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-gray-200">
+            <table className="min-w-full text-sm">
+              <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">
+                <tr>
+                  <th className="px-4 py-2">Rank</th>
+                  <th className="px-4 py-2">Name</th>
+                  <th className="px-4 py-2">Games</th>
+                  <th className="px-4 py-2 text-right">Points</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {standing.top.map((r) => (
+                  <tr key={`${r.rank}-${r.name}`}>
+                    <td className="px-4 py-2 font-bold text-gray-800">#{r.rank}</td>
+                    <td className="px-4 py-2 text-gray-800">{r.name}</td>
+                    <td className="px-4 py-2 text-gray-600">{r.games}</td>
+                    <td className="px-4 py-2 text-right font-semibold text-gray-800">{r.points}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div>
+        <h3 className="mb-2 text-sm font-semibold text-gray-700">Every score in this week ({rows.length}, newest first)</h3>
+        {rows.length === 0 ? (
+          <p className="text-sm text-gray-500">{loading ? "Loading…" : "No scores yet."}</p>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-gray-200">
+            <table className="min-w-full text-sm">
+              <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">
+                <tr>
+                  <th className="px-4 py-3">Shown as</th>
+                  <th className="px-4 py-3">Real name</th>
+                  <th className="px-4 py-3">Email / enrollment no.</th>
+                  <th className="px-4 py-3">Game</th>
+                  <th className="px-4 py-3">Result</th>
+                  <th className="px-4 py-3 text-right">Points</th>
+                  <th className="px-4 py-3">Badges</th>
+                  <th className="px-4 py-3">When</th>
+                  <th className="px-4 py-3">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {rows.map((r) => (
+                  <tr key={r.id} className={`align-top ${r.hidden ? "bg-gray-50 text-gray-400 line-through" : ""}`}>
+                    <td className="px-4 py-3 font-medium">{r.shownAs}</td>
+                    <td className="px-4 py-3">{r.name || "—"}</td>
+                    <td className="px-4 py-3">{r.enrollmentNo || r.email || "—"}</td>
+                    <td className="px-4 py-3">{gameName(r.gameId)}</td>
+                    <td className="px-4 py-3">{r.detail}</td>
+                    <td className="px-4 py-3 text-right font-semibold">
+                      {r.points}
+                      <span className="font-normal text-gray-400"> / {r.maxPoints}</span>
+                    </td>
+                    <td className="px-4 py-3">
+                      {(r.badges || []).length ? (r.badges || []).map((b) => (<span key={b.title} title={b.title} className="mr-1 inline-block whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800 no-underline">{b.icon} {b.title}</span>)) : "—"}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">{fmtDate(r.createdAt)}</td>
+                    <td className="px-4 py-3 whitespace-nowrap no-underline">
+                      <div className="flex flex-col items-start gap-1">
+                        <button
+                          type="button"
+                          disabled={busy === r.id}
+                          onClick={() => act(r.id, `/games/admin/score/${r.id}/hide`, { hidden: !r.hidden })}
+                          className={`text-xs font-semibold hover:underline disabled:opacity-50 ${r.hidden ? "text-green-700" : "text-red-600"}`}
+                        >
+                          {r.hidden ? "Restore this entry" : "Remove this entry"}
+                        </button>
+                        {!r.hidden ? (
+                          <button
+                            type="button"
+                            disabled={busy === `p${r.leadId}`}
+                            onClick={() => act(`p${r.leadId}`, "/games/admin/player/hide", { leadId: r.leadId, weekKey: scores.weekKey, hidden: true })}
+                            className="text-xs font-semibold text-red-600 hover:underline disabled:opacity-50"
+                          >
+                            Remove this person (this week)
+                          </button>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="mt-2 text-xs text-gray-400">
+          Removing only hides the entry from the leaderboard and badges. It can always be restored. Check this list now and then.
+        </p>
+      </div>
+    </div>
+  );
+};
+
 const GamesPanel = () => {
   const { request } = useApi();
 
@@ -64,7 +264,7 @@ const GamesPanel = () => {
   const [search, setSearch] = useState("");
   const [onlyLimit, setOnlyLimit] = useState(false);
   const [visible, setVisible] = useState(PAGE);
-  const [tab, setTab] = useState("visitors"); // "visitors" = not enrolled, "enrolled"
+  const [tab, setTab] = useState("visitors"); // "visitors" = not enrolled, "enrolled", "leaderboard"
 
   const load = async () => {
     try {
@@ -211,13 +411,21 @@ const GamesPanel = () => {
         {data ? (
           <>
             <div className="flex flex-wrap gap-2">
-              <TabButton active={!isEnr} onClick={() => setTab("visitors")}>
+              <TabButton active={tab === "visitors"} onClick={() => setTab("visitors")}>
                 Not enrolled ({visitorCount})
               </TabButton>
-              <TabButton active={isEnr} onClick={() => setTab("enrolled")}>
+              <TabButton active={tab === "enrolled"} onClick={() => setTab("enrolled")}>
                 Enrolled ({enrolledCount})
               </TabButton>
+              <TabButton active={tab === "leaderboard"} onClick={() => setTab("leaderboard")}>
+                Weekly leaderboard
+              </TabButton>
             </div>
+
+            {tab === "leaderboard" ? (
+              <LeaderboardAdmin request={request} />
+            ) : (
+              <>
 
             {tab === "enrolled" && !data.enrolled ? (
               <p className="rounded-lg bg-yellow-50 px-4 py-3 text-sm text-yellow-700">
@@ -392,6 +600,8 @@ const GamesPanel = () => {
                 </button>
               ) : null}
             </div>
+              </>
+            )}
           </>
         ) : null}
       </div>
